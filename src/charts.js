@@ -22,16 +22,16 @@ const PaceCharts = (function () {
   }
   function tickFmt(v) { return Math.abs(v) >= 1000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'K' : String(+v.toFixed(1)); }
 
-  function frame(id, H, y, labels, xs, aria) {
+  function frame(id, H, y, labels, xs, aria, every) {
     let g = '';
     y.ticks.forEach(t => {
       const yy = y.at(t);
       g += '<line x1="' + PL + '" x2="' + (W - PR) + '" y1="' + yy + '" y2="' + yy + '" stroke="' + GRID + '" stroke-width="1" vector-effect="non-scaling-stroke"/>' +
         '<text x="' + (PL - 6) + '" y="' + (yy + 3.5) + '" text-anchor="end" class="ax">' + esc((y.fmt || tickFmt)(t)) + '</text>';
     });
-    const n = labels.length, picks = n <= 1 ? [0] : n <= 3 ? labels.map((_, i) => i) : [0, Math.round((n - 1) / 2), n - 1];
+    const n = labels.length, picks = n <= 1 ? [0] : n <= 3 || every ? labels.map((_, i) => i) : [0, Math.round((n - 1) / 2), n - 1];
     picks.forEach((i, k) => {
-      const anchor = picks.length > 1 && k === 0 ? 'start' : picks.length > 1 && k === picks.length - 1 ? 'end' : 'middle';
+      const anchor = every ? 'middle' : picks.length > 1 && k === 0 ? 'start' : picks.length > 1 && k === picks.length - 1 ? 'end' : 'middle';
       g += '<text x="' + xs(i) + '" y="' + (H - 6) + '" text-anchor="' + anchor + '" class="ax">' + esc(labels[i]) + '</text>';
     });
     return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(aria) + '">' + g;
@@ -49,9 +49,9 @@ const PaceCharts = (function () {
   }
   const has = v => v != null && isFinite(v);
 
-  /* line: {dates, series:[{name,color,values}], band?:{lo,hi,color,name}, fmt, unit, height, yMin, yMax, aria} */
+  /* line: {dates | labels, every?, series:[{name,color,values}], band?:{lo,hi,color,name}, fmt, unit, height, yMin, yMax, aria} */
   function line(cfg) {
-    const id = 'c' + (++seq), H = cfg.height || 150, n = cfg.dates.length;
+    const id = 'c' + (++seq), H = cfg.height || 150, xl = cfg.labels || cfg.dates.map(shortDate), n = xl.length;
     const all = [];
     cfg.series.forEach(s => s.values.forEach(v => { if (has(v)) all.push(v); }));
     if (cfg.band) cfg.band.lo.concat(cfg.band.hi).forEach(v => { if (has(v)) all.push(v); });
@@ -60,8 +60,8 @@ const PaceCharts = (function () {
     const pad = (max - min) * 0.1 || 1;
     min = cfg.yMin != null ? cfg.yMin : min - pad; max = cfg.yMax != null ? cfg.yMax : max + pad;
     const y = yScale(min, max, H, 3, cfg.tick);
-    const step = n > 1 ? (W - PL - PR) / (n - 1) : 0, xs = i => +(PL + i * step).toFixed(2);
-    let svg = frame(id, H, y, cfg.dates.map(shortDate), xs, cfg.aria);
+    const inset = cfg.every ? 10 : 0, step = n > 1 ? (W - PL - PR - 2 * inset) / (n - 1) : 0, xs = i => +(PL + inset + i * step).toFixed(2);
+    let svg = frame(id, H, y, xl, xs, cfg.aria, cfg.every);
     if (cfg.band) {
       let seg = [];
       const flush = () => {
@@ -80,7 +80,7 @@ const PaceCharts = (function () {
     });
     svg += '<line class="xh" x1="0" x2="0" y1="' + PT + '" y2="' + (H - PB) + '" stroke="' + AXIS + '" stroke-width="1" vector-effect="non-scaling-stroke" visibility="hidden"/>';
     svg += '<g class="hdots"></g><rect class="hit" x="' + PL + '" y="0" width="' + (W - PL - PR) + '" height="' + (H - PB) + '" fill="transparent"/></svg>';
-    REG[id] = { kind: 'line', n, xs, y, H, dates: cfg.dates, series: cfg.series, band: cfg.band, fmt: cfg.fmt };
+    REG[id] = { kind: 'line', n, xs, y, H, dates: cfg.labels ? null : cfg.dates, labels: xl, series: cfg.series, band: cfg.band, fmt: cfg.fmt };
     const items = cfg.series.map(s => ({ name: s.name, color: s.color }));
     if (cfg.band) items.push({ name: cfg.band.name, color: cfg.band.color, band: true });
     return wrap(id, svg, cfg.aria, cfg.series.length > 1 || cfg.band ? '<div class="lg">' + items.map(s => '<span><i class="' + (s.band ? 'bd' : 'ln') + '" style="background:' + s.color + '"></i>' + esc(s.name) + '</span>').join('') + '</div>' : '');
@@ -106,7 +106,7 @@ const PaceCharts = (function () {
     if (cfg.ref) max = Math.max(max, cfg.ref.v);
     const y = yScale(min, max * 1.05 || 1, H, 3, cfg.tick);
     const band = (W - PL - PR) / n, bw = Math.max(1, Math.min(24, band - (band > 6 ? 2 : 1))), xs = i => +(PL + band * i + band / 2).toFixed(2);
-    let svg = frame(id, H, y, labels, xs, cfg.aria);
+    let svg = frame(id, H, y, labels, xs, cfg.aria, cfg.every);
     if (cfg.ref) svg += '<line x1="' + PL + '" x2="' + (W - PR) + '" y1="' + y.at(cfg.ref.v) + '" y2="' + y.at(cfg.ref.v) + '" stroke="' + AXIS + '" stroke-opacity=".6" stroke-width="1" vector-effect="non-scaling-stroke"/><text x="' + (W - PR) + '" y="' + (y.at(cfg.ref.v) - 4) + '" text-anchor="end" class="ax">' + esc(cfg.ref.label) + '</text>';
     const y0 = y.at(0);
     cfg.values.forEach((v, i) => {
@@ -199,7 +199,7 @@ const PaceCharts = (function () {
   function indexAt(fig, clientX) {
     const c = REG[fig.dataset.chart], svg = fig.querySelector('svg'), rect = svg.getBoundingClientRect();
     const x = (clientX - rect.left) * W / rect.width;
-    if (c.kind === 'line') return Math.round((x - PL) / ((W - PL - PR) / Math.max(1, c.n - 1)));
+    if (c.kind === 'line') { let best = 0; for (let i = 1; i < c.n; i++) if (Math.abs(c.xs(i) - x) < Math.abs(c.xs(best) - x)) best = i; return best; }
     return Math.floor((x - PL) / ((W - PL - PR) / c.n));
   }
   function bind(root) {

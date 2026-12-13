@@ -293,9 +293,63 @@ input[type=date]{-webkit-appearance:none;appearance:none}
 @keyframes fade{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.sheet-panel,.sheet-backdrop{animation:none}}
 
+
+/* race (HYROX) */
+.k-hyrox{color:#FF9F43}
+.race-strip{display:flex;align-items:center;gap:12px;background:linear-gradient(90deg,#2A1E10,var(--card) 70%);border:0;border-radius:14px;padding:10px 12px;min-height:58px;text-align:left;width:100%;outline:1px solid #4A3418}
+.race-strip .grow{display:flex;flex-direction:column}
+.race-strip>svg{color:var(--muted);flex-shrink:0}
+.race-hero{gap:12px;background:linear-gradient(160deg,#241B10,var(--card) 60%)}
+.rh-num{font-family:var(--display);font-size:56px;font-weight:700;line-height:.9;color:var(--text)}
+.rh-unit{display:block;font-size:13px;color:var(--muted);font-weight:600;margin-top:2px}
+.rh-goal{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.rh-goal b{font-family:var(--display);font-size:30px;line-height:1;font-variant-numeric:tabular-nums}
+.rh-phase{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.phase-pill{font-size:12px;font-weight:700;color:var(--lime-ink);padding:3px 9px;border-radius:999px}
+.tl{display:flex;gap:2px;height:22px;align-items:stretch}
+.tl-w{flex:1;border-radius:3px;position:relative;opacity:.85;min-width:3px}
+.tl-w.now{opacity:1;box-shadow:0 0 0 2px var(--text) inset}
+.tl-sim{position:absolute;left:50%;top:50%;width:8px;height:8px;margin:-4px 0 0 -4px;border-radius:50%;background:#fff;border:2px solid var(--bg)}
+.tl-sim.inline{position:static;display:inline-block;margin:0;width:9px;height:9px;border-color:var(--card)}
+.sq{width:10px;height:10px;border-radius:3px}
+.big{font-family:var(--display);font-size:34px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.goal-row{display:grid;grid-template-columns:56px 1fr 56px;gap:8px;align-items:center}
+.goal-input{height:56px;border-radius:14px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-family:var(--display);font-size:34px;font-weight:700;text-align:center;width:100%;font-variant-numeric:tabular-nums}
+.mini.lg{width:56px;height:56px;border-radius:14px}
+.mini.wide{width:auto;padding:0 12px;font-weight:600;font-size:14px}
+.btn.on{border-color:var(--lime);color:var(--lime);background:#1D2414}
+.adj{display:flex;align-items:center;gap:8px;min-height:46px;border-bottom:1px solid var(--hair);font-size:14px}
+.adj .bar{width:4px;align-self:stretch;border-radius:2px;margin:6px 0}
+.adj-v{width:54px;text-align:center;font-variant-numeric:tabular-nums}
+.dotc{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;vertical-align:1px}
+.race-tbl tr.seg-station td{background:rgba(217,89,38,.06)}
+.race-tbl td:nth-child(2){white-space:normal!important}
+.rcard{display:flex;flex-direction:column;background:#fff;color:#0E1116;border-radius:16px;padding:8px 14px}
+.rc-row{display:grid;grid-template-columns:1fr auto auto;gap:14px;align-items:baseline;padding:5px 0;border-bottom:1px solid #E3E6EA;font-variant-numeric:tabular-nums}
+.rc-row:last-child{border-bottom:0}
+.rc-name{font-weight:600;font-size:15px}
+.rc-t{font-size:13px;color:#5A6472}
+.rc-by{font-family:var(--display);font-size:24px;font-weight:700;min-width:76px;text-align:right}
+.rc-station{background:#FFF1EA;margin:0 -14px;padding:5px 14px}
+.rc-rox .rc-name{color:#5A6472;font-weight:500;font-size:13px}
+.st-card .st-name{font-family:var(--display);font-size:24px;font-weight:700;line-height:1.1}
+.st-goal{display:flex;flex-direction:column;align-items:flex-end}
+.st-goal b{font-size:20px;font-variant-numeric:tabular-nums}
+.bench{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--hair);padding-bottom:10px}
+.bench .grow{display:flex;flex-direction:column;min-width:0}
+.bench input{width:76px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:16px;text-align:center;padding:0 6px}
+.mgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mfield{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);font-weight:500}
+.mfield input{height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:16px;padding:0 10px;width:100%;min-width:0}
+.tbl td.good{background:none;color:var(--good)}
+.tbl td.bad{color:var(--amber)}
+.nowrap{white-space:nowrap}
+.lap-tag{display:inline-flex;align-items:center;gap:3px;margin-left:8px;font-size:11px;font-weight:700;color:#FF9F43;background:#2A1E10;border-radius:6px;padding:1px 6px;vertical-align:2px}
+.ed-step .tiny svg{vertical-align:-2px}
+
 /* nav + toast */
-nav{position:fixed;left:0;right:0;bottom:0;background:rgba(11,14,19,.96);border-top:1px solid var(--hair);padding:6px 4px calc(env(safe-area-inset-bottom) + 4px);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);z-index:10}
-nav button{height:54px;border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:11px;font-weight:600}
+nav{position:fixed;left:0;right:0;bottom:0;background:rgba(11,14,19,.96);border-top:1px solid var(--hair);padding:6px 4px calc(env(safe-area-inset-bottom) + 4px);display:grid;grid-template-columns:repeat(6,minmax(0,1fr));-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);z-index:10}
+nav button{height:54px;border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:10.5px;font-weight:600;padding:0}
 nav button[aria-current="page"],nav button[aria-current="true"]{color:var(--lime)}
 nav>*{max-width:110px;width:100%;justify-self:center}
 .toast{position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 76px);max-width:488px;margin:0 auto;background:#F2F4F7;color:#0E1116;padding:12px 14px;border-radius:14px;font-size:14px;font-weight:500;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none;z-index:40}
@@ -311,12 +365,14 @@ nav>*{max-width:110px;width:100%;justify-self:center}
   <button data-action="go" data-view="plan"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Plan</button>
   <button data-action="go" data-view="library"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/></svg>Library</button>
   <button data-action="go" data-view="data"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>Data</button>
+  <button data-action="go" data-view="race"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg>Race</button>
   <button data-action="go" data-view="settings"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
 </nav>
 <div id="sheet" hidden></div>
 <div id="toast" class="toast" role="status"></div>
 <script>
 /*__CORE__*/
+/*__HYROX__*/
 /*__LIBRARY__*/
 /*__CHARTS__*/
 </script>

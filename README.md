@@ -14,6 +14,7 @@ A personal training app for iPhone + Garmin fenix 7. Pace plans running, cycling
 - **Plan**: any week from 8 back to 6 ahead, planned time by sport, easy/hard split, done and missed sessions, and why the plan changed.
 - **Library**: 46 ready-made workouts (run, treadmill, outdoor ride, Zwift power workouts, hikes, dumbbell strength, mobility) to schedule on any day or customize first.
 - **Data**: everything pulled from Intervals.icu. Readiness math line by line, 7-day vs 4-week averages, charts (readiness, HRV with normal range, resting HR, sleep, fitness/fatigue, form, weekly time by sport), every activity with all its raw fields, a daily wellness log, and CSV export.
+- **Race (HYROX)**: set a race date, division (Doubles or singles), goal time and your equipment. Pace counts the plan back from race day (base, build, race-specific, taper), adds HYROX sessions (stations & strength, compromised runs, simulations at 50/75/100%), swaps in home exercises for missing equipment, and tapers race week. The race plan splits your goal into every run, station and Roxzone, with a race card of clock times, and becomes a lap-button watch workout on race day. Log benchmarks for a finish estimate, then import a simulation's watch laps from Intervals.icu (or type official splits) to see where the time went.
 - **Sync status**: a spinner and status chip whenever Pace is syncing or sending, step-by-step send progress, and cached data so the app opens instantly and works offline.
 
 Zwift workouts use power targets (% FTP) and are marked Indoor, which Zwift requires. Treadmill workouts are run workouts you start from the Treadmill activity on the watch.
@@ -25,6 +26,12 @@ Zwift workouts use power targets (% FTP) and are marked Indoor, which Zwift requ
 - Each morning readiness decides today's session: as planned (65+), fewer repeats with longer recoveries (55–64), an easy Zone 2 swap (40–54), or optional recovery (under 40).
 - Every run and ride step carries a heart rate zone target, so the watch alerts at step changes and when you leave the zone.
 
+## HYROX on the watch
+
+HYROX steps that end on the lap button use Intervals.icu's `Press lap` steps; runs are distance steps. Start the race workout as an Indoor Run and press lap at the end of each run and station (or at each Roxzone too, if you turn on separate Roxzone laps). Garmin drops pace targets from Intervals.icu workouts, so each step's name carries its target time and the race clock to hit. Pace can't show a live ahead/behind gauge on the watch; a Connect IQ app (Roxzone, ROXTRACK) does that.
+
+Split model sources: HYROX Rotterdam 2026 medians (run, work and Roxzone shares by division) and average Open Men station times across about 490,000 results.
+
 ## Exercise photos
 
 Strength exercises, photos and how-to steps come from [Free Exercise DB](https://github.com/yuhonas/free-exercise-db), released into the public domain (Unlicense). `lib/exercises.json` is a slimmed copy (home-gym equipment only); photos for the plan's own moves are bundled in `img/ex/`, and others load from the Free Exercise DB repository.
@@ -32,6 +39,7 @@ Strength exercises, photos and how-to steps come from [Free Exercise DB](https:/
 ## Develop
 
 - `src/core.js`: plan, readiness, zones and Intervals.icu workout text (pure functions).
-- `src/app.js`: UI and Intervals.icu API calls. `src/template.html`: markup and styles.
+- `src/hyrox.js`: HYROX race settings, split model, race-relative phases, HYROX sessions, lap parsing and the finish estimate (pure functions, hooks into core).
+- `src/app.js`: UI and Intervals.icu API calls; `src/race.js` is the Race tab, inlined into it. `src/template.html`: markup and styles.
 - `python3 build.py` inlines everything into `index.html`, the file GitHub Pages serves.
-- `node test/core.test.js` checks plan logic; `python3 test/ui_check.py` renders the app with Playwright against a mocked API.
+- `node test/core.test.js` and `node test/hyrox.test.js` check plan logic; `python3 test/ui_check.py` and `python3 test/ui_race.py` render the app with Playwright (mocked API, demo mode).

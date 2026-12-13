@@ -45,6 +45,8 @@ const SESSION_TYPES = {
   core: { label: 'Core & mobility', sport: 'WeightTraining', group: 'Strength' },
 };
 const TYPE_GROUPS = ['Run', 'Treadmill', 'Ride', 'Zwift', 'Hike', 'Strength', 'Rest'];
+// Extension points (HYROX registers here): build(type, date, settings) and raceDay(session, date, settings).
+const HOOKS = { build: null, raceDay: null };
 
 const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -248,6 +250,7 @@ function intensitySplit(blocks) {
 function isHard(s) { return flatSteps(s.blocks).some(x => stepLevel(x) >= 4) || flatSteps(s.blocks).filter(x => stepLevel(x) >= 3).reduce((a, x) => a + x.sec, 0) >= 900; }
 function kindOf(s) {
   if (!s || !s.sport) return 'rest';
+  if (s.hyrox) return 'hyrox';
   if (s.sport === 'VirtualRide') return 'zwift';
   if (s.treadmill) return 'treadmill';
   return { Run: 'run', Ride: 'ride', Hike: 'hike', WeightTraining: 'strength' }[s.sport] || 'run';
@@ -255,6 +258,10 @@ function kindOf(s) {
 function fmtMin(sec) { return fmtDur(Math.round((sec || 0) / 60) * 60); }
 function summarize(s) {
   if (!s.sport) return 'Optional 10 min mobility';
+  if (s.hyrox && s.sport !== 'WeightTraining') {
+    const runs = flatSteps(s.blocks).filter(x => x.kind === 'work' && /^Run/.test(x.label || '')).length, sts = flatSteps(s.blocks).filter(x => x.kind === 'station').length;
+    if (runs && sts) return fmtMin(totalSec(s.blocks)) + ' · ' + runs + (runs === 1 ? ' run + ' : ' runs + ') + sts + (sts === 1 ? ' station' : ' stations');
+  }
   const lifts = s.blocks.filter(b => b.kind === 'lift');
   if (s.sport === 'WeightTraining') {
     const sets = lifts.length ? Math.max.apply(null, lifts.map(b => b.sets)) : 0;
@@ -404,7 +411,8 @@ function buildSession(type, date, settings, opts) {
   let factor = volumeFactor(wi);
   if (opts.holdProgression && !wi.deload && wi.wib > 1) factor = volumeFactor(Object.assign({}, wi, { wib: wi.wib - 1, deload: (wi.wib - 1) % 4 === 0 }));
   let s;
-  if (!type || !SESSION_TYPES[type] || type === 'rest') s = restSession(date);
+  if (type && type.indexOf('hx') === 0) s = (HOOKS.build && HOOKS.build(type, date, settings, opts)) || restSession(date);
+  else if (!type || !SESSION_TYPES[type] || type === 'rest') s = restSession(date);
   else if (type === 'qualityRun') s = buildQualityRun(date, wi, settings, false);
   else if (type === 'tmQuality') s = buildQualityRun(date, wi, settings, true);
   else if (type === 'zwiftQuality') s = buildZwiftQuality(date, wi);
@@ -532,6 +540,16 @@ function adapt(session, r, settings) {
     }
     return s;
   }
+  if (s.hyrox && s.hard && r.band === 'trim') {
+    const pairs = s.blocks.filter(b => b.kind === 'work').length;
+    if (s.type === 'hxCompromised' && pairs > 2) {
+      const lastRun = s.blocks.map(b => b.kind).lastIndexOf('work');
+      s.blocks.splice(lastRun, 2);
+      s.name = s.name.replace(/\d+ ×/, (pairs - 1) + ' ×');
+      s.notes.unshift(why + ', so one run + station round comes off.');
+    } else s.notes.unshift(why + ', so run about 10 seconds per km easier than race pace today.');
+    return finish();
+  }
   if (s.hard) {
     const rep = s.blocks.find(b => b.repeat);
     if (r.band === 'trim' && rep && rep.repeat > 2) {
@@ -640,7 +658,8 @@ function planDays(settings, from, n, ctx) {
     } else {
       s = buildSession(sched[DAY_KEYS[dayIndex(date)]], date, settings, { holdProgression: hold });
       s.held = hold;
-      if (date === today) s = adapt(s, ctx.readiness, settings);
+      if (HOOKS.raceDay) s = HOOKS.raceDay(s, date, settings);
+      if (date === today && !s.race) s = adapt(s, ctx.readiness, settings);
     }
     s.done = isDone(s, actMap);
     s.status = s.type === 'rest' || !s.sport ? 'rest' : s.done ? 'done' : date < today ? (ctx.activities ? 'missed' : 'past') : date === today ? 'today' : 'upcoming';
@@ -700,9 +719,12 @@ function icuTarget(s) {
   if (s.zone) return s.zone[0] === s.zone[1] ? 'Z' + s.zone[0] + ' HR' : 'Z' + s.zone[0] + '-Z' + s.zone[1] + ' HR';
   return '';
 }
+function icuKm(m) { return (Math.round(m) / 1000).toString().replace(/^0\./, '0.') + 'km'; }
 function icuStep(s) {
   const label = s.kind === 'lift' ? safeLabel(s.move) + ' ' + s.sets + '×' + safeLabel(s.reps) : safeLabel(s.label);
-  return ('- ' + label + ' ' + icuDur(s.sec) + ' ' + icuTarget(s)).replace(/\s{2,}/g, ' ').trim();
+  // A distance step ends at that distance; "Press lap" steps stay open until the lap button (the time is only an estimate).
+  const len = s.dist ? icuKm(s.dist) : icuDur(s.sec);
+  return ('- ' + (s.lap ? 'Press lap ' : '') + label + ' ' + len + ' ' + icuTarget(s)).replace(/\s{2,}/g, ' ').trim();
 }
 function icuText(session) {
   const parts = [];
@@ -733,6 +755,6 @@ const PaceCore = {
   estMaxHr, maxHrFor, zoneTops, zoneRanges, pzLevel, fmtDur, fmtMin, fmtClock, fmtHours, icuDur, zoneLabel, zoneBpm, pwLabel, pwWatts, rpmLabel, targetLabel,
   exImage, catOf, kindOf, stepLevel, totalSec, flatSteps, eachStep, intensitySplit, zoneTime, usesPower, isHard, summarize, liftLabel, liftBlocks, safeLabel, clone,
   weekInfo, volumeFactor, buildSession, restSession, readiness, readinessSeries, rolling, mean, adapt, easyVersion, toIndoor, toOutdoor,
-  activitiesByDate, isDone, planDays, planNotes, weeklyVolume, icuText, toEvent, externalId, hr, pw,
+  activitiesByDate, isDone, planDays, planNotes, weeklyVolume, icuText, toEvent, externalId, hr, pw, HOOKS,
 };
 if (typeof module !== 'undefined') module.exports = PaceCore;

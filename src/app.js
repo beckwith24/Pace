@@ -1,19 +1,19 @@
-/* Pace UI: state, Intervals.icu sync, screens. Depends on PaceCore, PaceLibrary, PaceCharts. */
+/* Pace UI: state, Intervals.icu sync, screens. Depends on PaceCore, PaceHyrox, PaceLibrary, PaceCharts. */
 (function () {
   const C = PaceCore, LIB = PaceLibrary, CH = PaceCharts;
   const LS_KEY = 'pace.v1', DATA_KEY = 'pace.data.v1';
   const BASE = 'https://intervals.icu/api/v1';
-  const VERSION = '2.0';
+  const VERSION = '2.1';
   const C1 = '#3987e5', C2 = '#d95926';
 
   const DEFAULTS = {
     apiKey: '', athleteId: '0', age: 36, maxHr: '', planStart: '',
     schedule: Object.assign({}, C.DEFAULT_SCHEDULE), easyCeiling: true, autoSend: true, lastSent: '',
-    overrides: {}, units: 'imperial',
+    overrides: {}, units: 'imperial', hyrox: null,
   };
   const ZONE_OPTIONS = [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [1, 2], [2, 3], [3, 4], [4, 5]];
   const PW_OPTIONS = [[45, 55], [56, 65], [65, 75], [76, 85], [88, 93], [95, 100], [100, 105], [106, 120], [120, 150]];
-  const KIND_LABEL = { run: 'Run', treadmill: 'Treadmill', ride: 'Ride', zwift: 'Zwift', hike: 'Hike', strength: 'Strength', rest: 'Rest' };
+  const KIND_LABEL = { run: 'Run', treadmill: 'Treadmill', ride: 'Ride', zwift: 'Zwift', hike: 'Hike', strength: 'Strength', hyrox: 'HYROX', rest: 'Rest' };
 
   /* ---------------- settings ---------------- */
   function loadSettings() {
@@ -25,6 +25,7 @@
     out.overrides = (s.overrides && typeof s.overrides === 'object') ? s.overrides : {};
     const cutoff = C.addDays(C.ymd(new Date()), -14);
     Object.keys(out.overrides).forEach(d => { if (d < cutoff) delete out.overrides[d]; });
+    out.hyrox = PaceHyrox.normalize(s.hyrox);
     return out;
   }
   function saveSettings() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) { /* private mode */ } }
@@ -37,6 +38,7 @@
     view: 'today', detail: null, edit: null, sheet: null, sub: null, planWeek: 0,
     lib: { cat: 'all', q: '', open: null, date: null, pick: null },
     data: { tab: 'trends', range: 42, act: null, day: null },
+    race: { tab: 'overview', setup: false, edit: false, card: false, res: null, add: null, pending: null, practice: null, tpl: true },
   };
 
   const today = () => C.ymd(new Date());
@@ -125,7 +127,12 @@
       });
     }
     const w = wellness[wellness.length - 1]; w.hrv = 45; w.restingHR = 56; w.sleepSecs = 7.1 * 3600;
+    // A 50% HYROX simulation with watch laps, so Race → Results can be tried in demo mode.
+    const hxLaps = [600].concat([172, 66, 176, 58, 181, 92, 184, 98, 180, 74, 182, 33, 189, 100, 191, 141].map(x => x + Math.round((r() - 0.5) * 8)), [300]);
+    const hxDay = C.addDays(t, -3), hxSec = hxLaps.reduce((a, b) => a + b, 0);
+    activities.push({ id: 'demohx', start_date_local: hxDay + 'T07:12:00', type: 'Run', name: 'HYROX simulation · 50%', moving_time: hxSec, elapsed_time: hxSec, distance: 5600, average_heartrate: 158, max_heartrate: 178, icu_training_load: 92, icu_hr_zone_times: [600, 700, 900, 1200, 280], source: 'GARMIN_CONNECT', device_name: 'fēnix 7' });
     return {
+      demoLaps: { demohx: hxLaps },
       wellness, activities, events: [], athlete: { name: 'Demo athlete' }, loaded: true, error: '', syncedAt: new Date().toISOString(),
       sport: [{ id: 2, types: ['Run'], max_hr: 184, hr_zones: [110, 129, 147, 166, 184] }, { id: 1, types: ['Ride', 'VirtualRide'], max_hr: 184, hr_zones: [110, 129, 147, 166, 184], ftp: 215 }],
     };
@@ -175,7 +182,7 @@
   const within7 = date => date >= today() && C.daysBetween(today(), date) <= 6;
   function ftp() { const s = (D.sport || []).find(x => (x.types || []).includes('VirtualRide') || (x.types || []).includes('Ride')); return s && s.ftp ? s.ftp : null; }
   function pickFields(s) {
-    return C.clone({ type: s.type, sport: s.sport, treadmill: !!s.treadmill, indoor: !!s.indoor, name: s.name, focus: s.focus || '', blocks: s.blocks || [],
+    return C.clone({ type: s.type, sport: s.sport, treadmill: !!s.treadmill, indoor: !!s.indoor, hyrox: !!s.hyrox, hard: !!s.hard, name: s.name, focus: s.focus || '', blocks: s.blocks || [],
       notes: (s.notes || []).filter(n => n.indexOf('You changed') !== 0 && n.indexOf('You edited') !== 0) });
   }
 
@@ -335,6 +342,12 @@
     outdoor: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', 20),
     book: svg('<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>', 20),
     download: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', 18),
+    hyrox: svg('<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/><path d="M14 17h6M17 14v6"/>', 22),
+    flag: svg('<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>', 20),
+    gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>', 20),
+    chart: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>', 20),
+    card: svg('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>', 18),
+    lap: svg('<circle cx="12" cy="13" r="7"/><path d="M12 10v3M10 3h4M19 6l-1.5 1.5"/>', 14),
   };
   const kindIcon = s => ICON[C.kindOf(s)] || ICON.run;
   const catIcon = cat => ({ run: ICON.run, ride: ICON.ride, strength: ICON.strength, other: ICON.hike })[cat];
@@ -358,12 +371,13 @@
     return '';
   }
   const ZH = [22, 40, 60, 80, 100];
-  function stepColor(st) { const l = C.stepLevel(st); return l ? C.Z_COLORS[l - 1] : 'var(--line)'; }
+  const HX_STEP = { station: '#d95926', rox: '#9085e9' };
+  function stepColor(st) { if (HX_STEP[st.kind]) return HX_STEP[st.kind]; const l = C.stepLevel(st); return l ? C.Z_COLORS[l - 1] : 'var(--line)'; }
   function shapeBar(s, h) {
-    const steps = C.flatSteps(s.blocks).filter(x => C.stepLevel(x) || x.kind === 'work');
+    const steps = C.flatSteps(s.blocks).filter(x => C.stepLevel(x) || x.kind === 'work' || HX_STEP[x.kind]);
     if (!steps.length) return '';
     return '<div class="shape" style="height:' + h + 'px" role="img" aria-label="Workout intensity by step">' +
-      steps.map(x => { const l = C.stepLevel(x) || 4; return '<div style="flex:' + x.sec + ';height:' + ZH[l - 1] + '%;background:' + (C.stepLevel(x) ? stepColor(x) : 'var(--muted)') + '"></div>'; }).join('') + '</div>';
+      steps.map(x => { const l = C.stepLevel(x) || (x.kind === 'rox' ? 2 : 4); return '<div style="flex:' + x.sec + ';height:' + ZH[l - 1] + '%;background:' + (C.stepLevel(x) || HX_STEP[x.kind] ? stepColor(x) : 'var(--muted)') + '"></div>'; }).join('') + '</div>';
   }
   function thumbs(s) {
     const ex = (s.blocks || []).filter(b => b.kind === 'lift' && b.ex).slice(0, 6);
@@ -426,7 +440,7 @@
   }
   function viewToday() {
     const t = today(), r = ready(), s = sessionFor(t);
-    return header('Today', fmtDate(t, 'long')) + banner() + readinessCard(r) + workoutCard(s, 'TODAY') + weekStrip(plan(C.mondayOf(t), 7)) + sendBlock();
+    return header('Today', fmtDate(t, 'long')) + banner() + raceStrip() + readinessCard(r) + workoutCard(s, 'TODAY') + weekStrip(plan(C.mondayOf(t), 7)) + sendBlock();
   }
 
   /* ---------------- Plan ---------------- */
@@ -461,10 +475,15 @@
   function stepRow(st, start) {
     const max = C.maxHrFor(S);
     const target = C.targetLabel(st, max, ftp());
-    const sub = target || (st.kind === 'lift' ? st.sets + ' sets of ' + st.reps : 'No target, go by feel');
-    const title = st.kind === 'lift' ? st.move : st.label + ' · ' + C.fmtClock(st.sec);
+    const sub = target || (st.kind === 'lift' ? st.sets + ' sets of ' + st.reps : st.lap ? 'Press lap when done' : 'No target, go by feel');
+    const amt = st.dist ? distLabel(st.dist) + ' · ~' + C.fmtClock(st.sec) : st.lap ? '~' + C.fmtClock(st.sec) : C.fmtClock(st.sec);
+    const title = st.kind === 'lift' ? st.move : st.label + (st.race ? '' : ' · ' + amt);
     const when = start == null ? '' : '<span class="when">' + C.fmtClock(start) + '–' + C.fmtClock(start + st.sec) + '</span>';
-    return '<div class="step"><span class="bar" style="background:' + stepColor(st) + '"></span><div class="grow"><div class="step-name">' + esc(title) + '</div><div class="muted small">' + esc(sub) + '</div></div>' + when + '</div>';
+    const lap = st.lap ? '<span class="lap-tag">' + ICON.lap + 'Lap</span>' : '';
+    return '<div class="step"><span class="bar" style="background:' + stepColor(st) + '"></span><div class="grow"><div class="step-name">' + esc(title) + lap + '</div><div class="muted small">' + esc(sub) + '</div>' + (st.note ? '<div class="tiny">' + esc(st.note) + '</div>' : '') + '</div>' + when + '</div>';
+  }
+  function distLabel(m) {
+    return m >= 1000 ? +(m / 1000).toFixed(2) + ' km' : m + ' meters';
   }
   function exPics(b) {
     if (!b.ex) return '';
@@ -498,6 +517,12 @@
         kv('Heart rate', 'Wear a strap, or turn on Broadcast Heart Rate on your fenix so Zwift can see it.') +
         (warn ? '<div class="why">' + ICON.warn + '<span>Intervals.icu didn\'t mark this as Indoor, which Zwift needs. Open it in Intervals.icu and tick Indoor.</span></div>' : ''), warn);
     }
+    if (k === 'hyrox' && s.race) return card('ON RACE DAY', kv('Start it', 'Press START, choose Indoor Run (HYROX venues are indoors, so GPS is off), and accept the race workout. Start it on the start line.') +
+      kv('Press lap', 'Press the lap button (bottom left) at the end of every ' + (hx().roxLaps ? 'run, Roxzone entry, station and Roxzone exit.' : 'run and every station.') + ' Each step shows its target and the race clock to hit ("by").') +
+      kv('Afterwards', 'Import it on the Race tab, or type in your official splits, to see where the time went.'));
+    if (k === 'hyrox') return card('ON YOUR WATCH', kv('Start it', s.sport === 'WeightTraining' ? 'Choose Strength and accept today\'s workout. Keep Pace open for the moves and photos.' : 'Press START, choose Run (or Indoor Run inside), and accept today\'s workout.') +
+      kv('Lap button', 'Steps marked Lap don\'t end on a timer: press lap (bottom left) when you finish that station. Runs end on distance.') +
+      kv('Stations at home', 'Missing equipment is swapped for a timed home exercise, shown in the step name. The watch beeps when it\'s time to run again.'));
     if (k === 'strength') return card('ON YOUR WATCH', kv('Strength workout', 'The fenix shows one timed step per exercise. Keep Pace open for the moves, reps and photos.'));
     const start = { run: 'Run', treadmill: 'Treadmill', ride: 'Bike', hike: 'Hike' }[k] || 'Run';
     return card('ON YOUR WATCH', kv('Start it', 'Press START, choose ' + start + ', and accept today\'s workout when the watch offers it.') +
@@ -837,6 +862,8 @@
     h += '<span class="eyebrow">TRAINING</span><div class="sgroup">' + srow('schedule', 'Weekly schedule', sched + ' training days · plan started ' + fmtDate(settings().planStart), ICON.book) +
       srow('zones', 'Heart rate & power zones', 'Max HR ' + C.maxHrFor(S) + (Number(S.maxHr) > 0 ? '' : ' (estimated)') + (ftp() ? ' · FTP ' + ftp() + ' W' : ''), ICON.run) +
       srow('watch', 'Watch, alerts & units', (S.autoSend ? 'Auto-send on' : 'Auto-send off') + ' · ' + (IMP() ? 'miles' : 'kilometers'), ICON.strength) + '</div>';
+    const H = hx();
+    h += '<span class="eyebrow">RACE</span><div class="sgroup"><button class="srow" data-action="race-open-setup"><span class="so-icon">' + ICON.flag + '</span><span class="grow"><b>HYROX race</b><span class="muted small">' + esc(H.on && H.date ? (H.event || 'HYROX') + ' · ' + fmtDate(H.date) + ' · ' + HX.div(H).label : 'Off · set a race date to train for it') + '</span></span>' + ICON.chev + '</button></div>';
     h += '<span class="eyebrow">ABOUT</span><div class="sgroup">' + srow('about', 'About Pace', 'Credits, your data, reset', ICON.info) + '</div>';
     return h;
   }
@@ -900,7 +927,7 @@
   }
 
   /* ---------------- Editor ---------------- */
-  function draftFrom(s) { return C.clone({ type: s.type, sport: s.sport, treadmill: !!s.treadmill, indoor: !!s.indoor, name: s.name, focus: s.focus || '', blocks: s.blocks || [] }); }
+  function draftFrom(s) { return C.clone({ type: s.type, sport: s.sport, treadmill: !!s.treadmill, indoor: !!s.indoor, hyrox: !!s.hyrox, hard: !!s.hard, name: s.name, focus: s.focus || '', blocks: s.blocks || [] }); }
   function startEdit(date, fromSession) {
     let s = fromSession || sessionFor(date);
     if (!s.sport) s = C.buildSession('easyRun', date, settings());
@@ -939,7 +966,11 @@
   }
   function edStep(st, path, i, n) {
     return '<div class="ed-step" style="border-left-color:' + stepColor(st) + '"><div class="ed-row"><input type="text" value="' + esc(st.label) + '" data-ef="label" data-p="' + path + '" aria-label="Step name" maxlength="40">' + moveBtns(path, i, n) + '</div>' +
-      '<div class="ed-row wrap">' + durInputs(st, path) + targetSelect(st, path) + '</div></div>';
+      '<div class="ed-row wrap">' + (st.dist ? distInput(st, path) : durInputs(st, path)) + targetSelect(st, path) + '</div>' +
+      (st.lap ? '<div class="tiny">' + ICON.lap + ' Ends when you press lap' + (st.dist ? '' : '; the time is only a guide') + '.</div>' : '') + '</div>';
+  }
+  function distInput(st, path) {
+    return '<span class="dur"><input type="number" inputmode="numeric" min="50" max="42000" step="50" value="' + st.dist + '" data-ef="dist" data-p="' + path + '" aria-label="Distance in meters"><span class="tiny">meters</span></span>';
   }
   function edLift(b, path, i, n) {
     const setOpts = [1, 2, 3, 4, 5, 6].map(v => '<option value="' + v + '"' + (v === b.sets ? ' selected' : '') + '>' + v + ' sets</option>').join('');
@@ -1043,6 +1074,7 @@
     else if (f === 'replabel') it.label = el.value.trim() || 'Intervals';
     else if (f === 'min') it.sec = clampSec(Math.max(0, Number(el.value) || 0) * 60 + it.sec % 60);
     else if (f === 'sec') it.sec = clampSec(Math.floor(it.sec / 60) * 60 + Number(el.value));
+    else if (f === 'dist') { const m = Math.max(50, Math.min(42000, Math.round((Number(el.value) || 0) / 50) * 50)); if (it.dist) it.sec = clampSec(it.sec * m / it.dist); it.dist = m; }
     else if (f === 'zone') it.zone = el.value ? el.value.split('-').map(Number) : null;
     else if (f === 'pw') { if (el.value) it.pw = el.value.split('-').map(Number); else delete it.pw; delete it.ramp; }
     else if (f === 'move') it.move = el.value.trim() || it.move;
@@ -1070,6 +1102,7 @@
     if (UI.view === 'plan') return viewPlan();
     if (UI.view === 'library') return UI.lib.open ? viewTemplate() : viewLibrary(false);
     if (UI.view === 'data') return UI.data.act ? viewActivity() : UI.data.day ? viewWellnessDay() : viewData();
+    if (UI.view === 'race') return viewRace();
     return UI.sub ? viewSettingsSub() : viewSettings();
   }
   function render() {
@@ -1078,7 +1111,7 @@
     const view = document.getElementById('view');
     view.innerHTML = currentView();
     CH.bind(view);
-    const top = !UI.edit && !UI.detail && !UI.lib.open && !UI.data.act && !UI.data.day && !UI.sub;
+    const top = !UI.edit && !UI.detail && !UI.lib.open && !UI.data.act && !UI.data.day && !UI.sub && !(UI.view === 'race' && (UI.race.res || UI.race.card || (UI.race.setup && hx().on)));
     document.querySelectorAll('nav [data-view]').forEach(b => b.setAttribute('aria-current', b.dataset.view === UI.view ? (top ? 'page' : 'true') : 'false'));
     paintStatus();
   }
@@ -1097,10 +1130,11 @@
     go: el => {
       if (UI.edit && !confirm('Leave without saving your changes?')) return;
       const v = el.dataset.view;
-      if (v === UI.view && !UI.edit && !UI.detail) { UI.lib.open = null; UI.lib.pick = null; UI.data.act = null; UI.data.day = null; UI.sub = null; }
+      if (v === UI.view && !UI.edit && !UI.detail) { UI.lib.open = null; UI.lib.pick = null; UI.data.act = null; UI.data.day = null; UI.sub = null; UI.race.res = null; UI.race.card = null; UI.race.setup = false; }
       if (v !== 'library' && UI.lib.pick) { UI.lib.pick = null; UI.lib.open = null; }
       UI.view = v; UI.detail = null; UI.edit = null; render(); goTop();
     },
+    'race-open-setup': () => { UI.view = 'race'; UI.race.setup = true; UI.detail = null; UI.sub = null; render(); goTop(); },
     'go-sub': el => { UI.view = 'settings'; UI.sub = el.dataset.sub; UI.detail = null; render(); goTop(); },
     'sub-back': () => { UI.sub = null; render(); },
     'go-readiness': () => { UI.view = 'data'; UI.data.tab = 'trends'; UI.data.act = null; UI.data.day = null; render(); const r = document.getElementById('readiness'); if (r) r.scrollIntoView(); },
@@ -1150,6 +1184,7 @@
       S = loadSettings(); D = EMPTY(); UI.sub = null; UI.view = 'today'; loadAll();
     },
   };
+/*__RACE__*/
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]');
     if (!el || el.disabled) return;
@@ -1165,6 +1200,7 @@
   document.addEventListener('change', e => {
     const el = e.target;
     if (UI.edit && (el.dataset.ed || el.dataset.ef)) { editField(el); return; }
+    if (raceField(el)) return;
     if (el.dataset.setting) {
       const k = el.dataset.setting, was = S[k];
       S[k] = el.type === 'checkbox' ? el.checked : el.value.trim();

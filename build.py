@@ -1,4 +1,4 @@
-"""Inline core.js, app.js and the home-screen icon into one index.html."""
+"""Inline the scripts (core, hyrox, library, charts, app + race) and the home-screen icon into one index.html."""
 import base64
 import io
 import pathlib
@@ -26,9 +26,11 @@ def main() -> None:
     html = (ROOT / "src/template.html").read_text()
     html = html.replace("__ICON__", icon_data_url())
     html = html.replace("/*__CORE__*/", (ROOT / "src/core.js").read_text())
+    html = html.replace("/*__HYROX__*/", (ROOT / "src/hyrox.js").read_text())
     html = html.replace("/*__LIBRARY__*/", (ROOT / "src/library.js").read_text())
     html = html.replace("/*__CHARTS__*/", (ROOT / "src/charts.js").read_text())
-    html = html.replace("/*__APP__*/", (ROOT / "src/app.js").read_text())
+    app = (ROOT / "src/app.js").read_text().replace("/*__RACE__*/", (ROOT / "src/race.js").read_text())
+    html = html.replace("/*__APP__*/", app)
     out = ROOT / "index.html"
     out.write_text(html)
     print(f"wrote {out} ({len(html) // 1024} KB)")
