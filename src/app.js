@@ -3,13 +3,13 @@
   const C = PaceCore, LIB = PaceLibrary, CH = PaceCharts;
   const LS_KEY = 'pace.v1', DATA_KEY = 'pace.data.v1';
   const BASE = 'https://intervals.icu/api/v1';
-  const VERSION = '2.2';
+  const VERSION = '2.3';
   const C1 = '#3987e5', C2 = '#d95926';
 
   const DEFAULTS = {
     apiKey: '', athleteId: '0', age: 36, maxHr: '', planStart: '',
     schedule: Object.assign({}, C.DEFAULT_SCHEDULE), easyCeiling: true, autoSend: true, lastSent: '',
-    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '',
+    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '', gym: null, gymSound: true,
   };
   const ZONE_OPTIONS = [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [1, 2], [2, 3], [3, 4], [4, 5]];
   const PW_OPTIONS = [[45, 55], [56, 65], [65, 75], [76, 85], [88, 93], [95, 100], [100, 105], [106, 120], [120, 150]];
@@ -26,6 +26,7 @@
     const cutoff = C.addDays(C.ymd(new Date()), -14);
     Object.keys(out.overrides).forEach(d => { if (d < cutoff) delete out.overrides[d]; });
     out.hyrox = PaceHyrox.normalize(s.hyrox);
+    out.gym = PaceGym.normalizeGym(s.gym);
     return out;
   }
   function saveSettings() {
@@ -39,7 +40,7 @@
   const UI = {
     view: 'today', detail: null, edit: null, sheet: null, sub: null, planWeek: 0,
     lib: { cat: 'all', q: '', open: null, date: null, pick: null },
-    data: { tab: 'trends', range: 42, act: null, day: null },
+    data: { tab: 'trends', range: 42, act: null, day: null, move: null }, gym: null,
     race: { tab: 'overview', setup: false, edit: false, card: false, res: null, add: null, pending: null, practice: null, tpl: true },
   };
 
@@ -177,7 +178,7 @@
   /* ---------------- plan helpers ---------------- */
   function ready(date) { return C.readiness(D.wellness, date || today()); }
   function plan(from, n) {
-    return C.planDays(settings(), from, n, { today: today(), readiness: ready(), activities: D.loaded ? D.activities : null, overrides: S.overrides });
+    return C.planDays(settings(), from, n, { today: today(), readiness: ready(), activities: D.loaded ? D.activities : null, overrides: S.overrides, gymDates: S.gym.log.map(w => w.date) });
   }
   function sessionFor(date) { return plan(date, 1)[0]; }
   function sentEvent(date) { return (D.events || []).find(e => e.external_id === C.externalId(date)); }
@@ -350,6 +351,9 @@
     gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>', 20),
     chart: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>', 20),
     card: svg('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>', 18),
+    close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 22),
+    sound: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>', 20),
+    mute: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9.5l5 5M22 9.5l-5 5"/>', 20),
     lap: svg('<circle cx="12" cy="13" r="7"/><path d="M12 10v3M10 3h4M19 6l-1.5 1.5"/>', 14),
   };
   const kindIcon = s => ICON[C.kindOf(s)] || ICON.run;
@@ -431,7 +435,7 @@
       '<button class="sess" data-action="open" data-date="' + s.date + '"><span class="sess-icon k-' + C.kindOf(s) + '">' + kindIcon(s) + '</span><span class="grow"><span class="sess-name">' + esc(s.name) + '</span><span class="muted">' + esc(isRest ? 'Rest day · optional 10 min mobility' : s.summary) + '</span></span>' + ICON.chev + '</button>' +
       (isRest ? '' : (s.sport === 'WeightTraining' ? thumbs(s) : shapeBar(s, 34))) +
       ((s.adjusted || s.edited || s.moved) && s.notes[0] ? '<div class="why">' + ICON.info + '<span>' + esc(s.notes[0]) + '</span></div>' : '') +
-      '<div class="grid2"><button class="btn primary" data-action="open" data-date="' + s.date + '">' + (isRest ? 'View day' : 'View workout') + '</button><button class="btn" data-action="change" data-date="' + s.date + '">' + ICON.swap + ' Change</button></div>' +
+      '<div class="grid2">' + (canGym(s) ? '<button class="btn primary" data-action="gym-start" data-date="' + s.date + '">' + (S.gym.live && S.gym.live.date === s.date ? 'Resume gym mode' : 'Start gym mode') + '</button>' : '<button class="btn primary" data-action="open" data-date="' + s.date + '">' + (isRest ? 'View day' : 'View workout') + '</button>') + '<button class="btn" data-action="change" data-date="' + s.date + '">' + ICON.swap + ' Change</button></div>' +
       watchLine(s) + '</section>';
   }
   function weekStrip(week) {
@@ -444,7 +448,7 @@
   }
   function viewToday() {
     const t = today(), r = ready(), s = sessionFor(t);
-    return header('Today', fmtDate(t, 'long')) + banner() + raceStrip() + backupStrip() + readinessCard(r) + workoutCard(s, 'TODAY') + weekStrip(plan(C.mondayOf(t), 7)) + sendBlock();
+    return header('Today', fmtDate(t, 'long')) + banner() + gymStrip() + raceStrip() + backupStrip() + readinessCard(r) + workoutCard(s, 'TODAY') + weekStrip(plan(C.mondayOf(t), 7)) + sendBlock();
   }
 
   /* ---------------- Plan ---------------- */
@@ -499,7 +503,7 @@
   function liftCard(b, start) {
     const info = EXMAP[b.ex];
     return '<div class="card lift">' + exPics(b) +
-      '<div class="row-between"><div class="grow"><div class="step-name">' + esc(b.move) + '</div><div class="muted small">' + b.sets + ' sets of ' + esc(b.reps) + ' · about ' + C.fmtDur(b.sec) + ' with rest</div></div><span class="when">' + C.fmtClock(start) + '</span></div>' +
+      '<div class="row-between"><div class="grow"><div class="step-name">' + esc(b.move) + '</div><div class="muted small">' + b.sets + ' sets of ' + esc(b.reps) + ' · about ' + C.fmtDur(b.sec) + ' with rest</div></div><span class="when">' + C.fmtClock(start) + '</span></div>' + lastLine(b) +
       (info && info.mus && info.mus.length ? '<div class="tags">' + info.mus.map(m => '<span class="tag">' + esc(cap(m)) + '</span>').join('') + '</div>' : '') +
       (info && info.how && info.how.length ? '<details><summary>How to do it</summary><ol class="how">' + info.how.map(x => '<li>' + esc(x) + '</li>').join('') + '</ol></details>' : '') + '</div>';
   }
@@ -525,10 +529,10 @@
     if (k === 'hyrox' && s.race) return card('ON RACE DAY', kv('Start it', 'Press START, choose Indoor Run (HYROX venues are indoors, so GPS is off), and accept the race workout. Start it on the start line.') +
       kv('Press lap', 'Press the lap button (bottom left) at the end of every ' + (hx().roxLaps ? 'run, Roxzone entry, station and Roxzone exit.' : 'run and every station.') + ' Each step shows its target and the race clock to hit ("by").') +
       kv('Afterwards', 'Import it on the Race tab, or type in your official splits, to see where the time went.'));
-    if (k === 'hyrox') return card('ON YOUR WATCH', kv('Start it', s.sport === 'WeightTraining' ? 'Choose Strength and accept today\'s workout. Keep Pace open for the moves and photos.' : 'Press START, choose Run (or Indoor Run inside), and accept today\'s workout.') +
+    if (k === 'hyrox') return card('ON YOUR WATCH', kv('Start it', s.sport === 'WeightTraining' ? 'Start Strength on the fenix for heart rate and calories, and use gym mode here for the moves, rest timer and weights.' : 'Press START, choose Run (or Indoor Run inside), and accept today\'s workout.') +
       kv('Lap button', 'Steps marked Lap don\'t end on a timer: press lap (bottom left) when you finish that station. Runs end on distance.') +
       kv('Stations at home', 'Missing equipment is swapped for a timed home exercise, shown in the step name. The watch beeps when it\'s time to run again.'));
-    if (k === 'strength') return card('ON YOUR WATCH', kv('Strength workout', 'The fenix shows one timed step per exercise. Keep Pace open for the moves, reps and photos.'));
+    if (k === 'strength') return card('ON YOUR WATCH', kv('Heart rate', 'Start Strength on the fenix for heart rate and calories. It may only show a timer per exercise, so use gym mode for the moves, rest timer and weights.'));
     const start = { run: 'Run', treadmill: 'Treadmill', ride: 'Bike', hike: 'Hike' }[k] || 'Run';
     return card('ON YOUR WATCH', kv('Start it', 'Press START, choose ' + start + ', and accept today\'s workout when the watch offers it.') +
       kv('Alerts', 'Beeps and buzzes at each step change, and when your heart rate leaves the step\'s zone.') +
@@ -569,6 +573,7 @@
     const canChange = s.date >= today();
     let h = header(s.name, fmtDate(s.date, 'long') + (s.sport ? ' · ' + C.fmtMin(C.totalSec(s.blocks)) : ''), { back: 'back', small: true, noChip: true,
       right: canChange && s.sport ? '<button class="icon-btn" data-action="edit" aria-label="Edit steps">' + ICON.edit + '</button>' : '' });
+    if (canGym(s)) h += '<button class="btn primary" data-action="gym-start" data-date="' + s.date + '">' + ICON.strength + (S.gym.live && S.gym.live.date === s.date ? ' Resume gym mode' : ' Start gym mode') + '</button>';
     h += sessionBody(s);
     if (s.done) {
       const act = (D.activities || []).find(a => (a.start_date_local || '').slice(0, 10) === s.date && C.catOf(a.type) === C.catOf(s.sport));
@@ -763,7 +768,8 @@
   }
   function viewData() {
     let h = header('Data', D.athlete && D.athlete.name ? 'From Intervals.icu · ' + D.athlete.name : 'From Intervals.icu') + banner();
-    h += '<div class="seg" role="tablist">' + [['trends', 'Trends'], ['activities', 'Activities'], ['log', 'Daily log']].map(([k, l]) => '<button role="tab" aria-selected="' + (UI.data.tab === k) + '" data-action="data-tab" data-tab="' + k + '">' + l + '</button>').join('') + '</div>';
+    h += '<div class="seg" role="tablist">' + [['trends', 'Trends'], ['activities', 'Activities'], ['strength', 'Strength'], ['log', 'Daily log']].map(([k, l]) => '<button role="tab" aria-selected="' + (UI.data.tab === k) + '" data-action="data-tab" data-tab="' + k + '">' + l + '</button>').join('') + '</div>';
+    if (UI.data.tab === 'strength') return h + dataStrength();
     h += '<div class="chips" role="group" aria-label="Date range">' + [[14, '2 weeks'], [42, '6 weeks'], [90, '3 months']].map(([n, l]) => '<button aria-pressed="' + (UI.data.range === n) + '" data-action="data-range" data-n="' + n + '">' + l + '</button>').join('') + '</div>';
     if (!D.loaded) return h + '<section class="card note-card">' + ICON.info + '<span>No data yet. Connect Intervals.icu in Settings.</span></section>';
     if (UI.data.tab === 'trends') h += dataTrends();
@@ -1216,6 +1222,7 @@
   /* ---------------- render ---------------- */
   let pendingRender = false;
   function currentView() {
+    if (UI.gym) return viewGym();
     if (UI.edit) return UI.edit.picker ? viewPicker() : UI.edit.lib ? viewLibrary(true) : viewEdit();
     if (UI.detail) return viewDay();
     if (UI.view === 'today') return viewToday();
@@ -1228,6 +1235,7 @@
   function render() {
     pendingRender = false;
     CH.reset();
+    document.body.classList.toggle('gym-on', !!UI.gym);
     const view = document.getElementById('view');
     view.innerHTML = currentView();
     CH.bind(view);
@@ -1239,7 +1247,7 @@
   function renderSoft() {
     const ae = document.activeElement;
     if (ae && ae.closest && ae.closest('#view') && /INPUT|SELECT|TEXTAREA/.test(ae.tagName) && ae.type !== 'checkbox') { pendingRender = true; paintStatus(); return; }
-    if (UI.edit) { paintStatus(); return; }
+    if (UI.edit || UI.gym) { paintStatus(); return; }
     render();
   }
   document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !(document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))) render(); }, 0));
@@ -1292,7 +1300,7 @@
     refresh: () => { if (!busy()) loadAll({ skipAuto: true }); },
     syncZones: () => syncZones(),
     test: () => testConnection(),
-    'data-tab': el => { UI.data.tab = el.dataset.tab; render(); },
+    'data-tab': el => { UI.data.tab = el.dataset.tab; UI.data.move = null; render(); },
     'data-range': el => { UI.data.range = Number(el.dataset.n); render(); },
     'open-act': el => { UI.view = 'data'; UI.data.tab = 'activities'; UI.data.act = el.dataset.id; UI.detail = null; render(); goTop(); },
     'act-back': () => { UI.data.act = null; render(); },
@@ -1309,6 +1317,7 @@
     },
   };
 /*__RACE__*/
+/*__GYM__*/
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]');
     if (!el || el.disabled) return;
@@ -1325,6 +1334,7 @@
     const el = e.target;
     if (UI.edit && (el.dataset.ed || el.dataset.ef)) { editField(el); return; }
     if (el.dataset.restore) { const f = el.files && el.files[0]; el.value = ''; if (f) restoreBackup(f); return; }
+    if (gymField(el)) return;
     if (raceField(el)) return;
     if (el.dataset.setting) {
       const k = el.dataset.setting, was = S[k];
@@ -1338,6 +1348,7 @@
   });
   document.addEventListener('input', e => {
     const el = e.target;
+    if (gymField(el)) return;
     if (el.dataset.pickQ && UI.edit && UI.edit.picker) { UI.edit.picker.q = el.value; const r = document.getElementById('pick-results'); if (r) r.innerHTML = pickResults(); }
     if (el.dataset.libQ) { UI.lib.q = el.value; const r = document.getElementById('lib-results'); if (r) r.innerHTML = libResults(); }
   });

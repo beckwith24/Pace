@@ -15,6 +15,7 @@ A personal training app for iPhone + Garmin fenix 7. Pace plans running, cycling
 - **Library**: 46 ready-made workouts (run, treadmill, outdoor ride, Zwift power workouts, hikes, dumbbell strength, mobility) to schedule on any day or customize first.
 - **Data**: everything pulled from Intervals.icu. Readiness math line by line, 7-day vs 4-week averages, charts (readiness, HRV with normal range, resting HR, sleep, fitness/fatigue, form, weekly time by sport), every activity with all its raw fields, a daily wellness log, and CSV export.
 - **Race (HYROX)**: set a race date, division (Doubles or singles), goal time and your equipment. Pace counts the plan back from race day (base, build, race-specific, taper), adds HYROX sessions (stations & strength, compromised runs, simulations at 50/75/100%), swaps in home exercises for missing equipment, and tapers race week. The race plan splits your goal into every run, station and Roxzone, with a race card of clock times, and becomes a lap-button watch workout on race day. Log benchmarks for a finish estimate, then import a simulation's watch laps from Intervals.icu (or type official splits) to see where the time went. Stray and missed lap presses are lined up against the plan, listed, and saved only after you check them.
+- **Gym mode**: on a strength day, tap Start gym mode for one set at a time with photos, a rest timer with countdown beeps, and a log of weight and reps. It keeps the screen on and picks up where you left off if the app closes. Hit every rep on every set and it suggests 5 lb (2.5 kg) more next time; fall two or more reps short twice running and it drops a step. History and bests are under Data → Strength.
 - **Sync status**: a spinner and status chip whenever Pace is syncing or sending, step-by-step send progress, and cached data so the app opens instantly. After the first visit a service worker (`sw.js`) keeps the app, plan photos and exercise guide on the phone, so it opens with no signal.
 - **Backup**: Settings → Backup saves one file (schedule, changes, race plan, benchmarks, results, gym log; never the API key) and restores it on any phone.
 
@@ -42,6 +43,7 @@ Strength exercises, photos and how-to steps come from [Free Exercise DB](https:/
 
 - `src/core.js`: plan, readiness, zones and Intervals.icu workout text (pure functions).
 - `src/hyrox.js`: HYROX race settings, split model, race-relative phases, HYROX sessions, lap parsing and the finish estimate (pure functions, hooks into core).
-- `src/app.js`: UI and Intervals.icu API calls; `src/race.js` is the Race tab, inlined into it. `src/template.html`: markup and styles.
+- `src/gymcore.js`: sets, targets, lifting history and the next-weight rule (pure functions).
+- `src/app.js`: UI and Intervals.icu API calls; `src/race.js` (Race tab) and `src/gym.js` (gym mode) are inlined into it. `src/template.html`: markup and styles.
 - `python3 build.py` inlines everything into `index.html`, the file GitHub Pages serves, and writes `sw.js` from `src/sw.js`.
-- `node test/core.test.js` and `node test/hyrox.test.js` check plan logic; `python3 test/ui_check.py` and `python3 test/ui_race.py` render the app with Playwright (mocked API, demo mode); `python3 test/offline_check.py` opens it with no connection.
+- `node test/core.test.js`, `node test/hyrox.test.js` and `node test/gym.test.js` check the logic; `python3 test/ui_check.py`, `python3 test/ui_race.py` and `python3 test/ui_gym.py` render the app with Playwright (mocked API, demo mode); `python3 test/offline_check.py` opens it with no connection.
