@@ -1,6 +1,8 @@
-"""Inline the scripts (core, hyrox, library, charts, app + race) and the home-screen icon into one index.html."""
+"""Inline the scripts (core, hyrox, library, charts, app + race) and the home-screen icon into one index.html, and write the offline worker (sw.js)."""
 import base64
+import hashlib
 import io
+import json
 import pathlib
 
 from PIL import Image, ImageDraw
@@ -33,7 +35,12 @@ def main() -> None:
     html = html.replace("/*__APP__*/", app)
     out = ROOT / "index.html"
     out.write_text(html)
-    print(f"wrote {out} ({len(html) // 1024} KB)")
+    # Offline copy: the hash changes with every build, so phones pick up the new page.
+    photos = sorted(f"./{f.relative_to(ROOT).as_posix()}" for f in (ROOT / "img/ex").rglob("*.jpg"))
+    digest = hashlib.sha256((html + (ROOT / "lib/exercises.json").read_text()).encode()).hexdigest()[:12]
+    sw = (ROOT / "src/sw.js").read_text().replace("__HASH__", digest).replace("__PHOTOS__", json.dumps(photos))
+    (ROOT / "sw.js").write_text(sw)
+    print(f"wrote {out} ({len(html) // 1024} KB) and sw.js ({len(photos)} photos)")
 
 
 if __name__ == "__main__":

@@ -44,6 +44,33 @@ const sims = sats.filter(s => s.type === 'hxSim').map(s => s.date + ' ' + s.simP
 console.log('simulations:', sims.join(', '));
 assert.deepStrictEqual(sims, ['2027-03-06 50', '2027-03-27 50', '2027-04-10 75', '2027-04-24 100']);
 
+// the build never resets: outside recovery weeks, long runs only go up until the last solid week
+const weekAt = (m, st, ctx) => C.planDays(st || settings, m, 7, Object.assign({ today: '2026-12-07' }, ctx || {}));
+const mins = days => days.filter(d => !d.race).reduce((t, d) => t + C.totalSec(d.blocks || []), 0) / 60;
+let prevLong = 0, peak = 0, totals = {};
+for (let m = '2026-12-07'; m <= '2027-05-10'; m = C.addDays(m, 7)) {
+  const days = weekAt(m), w = days[0].week, sat = days[5];
+  totals[m] = mins(days); peak = Math.max(peak, totals[m]);
+  if (sat.name === 'Long run' && !w.deload && w.race.weeksOut > 2) { const t = C.totalSec(sat.blocks); assert.ok(t >= prevLong, m + ' long run went down'); prevLong = t; }
+  assert.ok(days.every((d, k) => k === 0 || !(d.hard && days[k - 1].hard)), m + ' has hard days back to back');
+}
+assert.strictEqual(prevLong, 75 * 60);
+const cut = 1 - totals['2027-05-03'] / peak;
+console.log('taper cut', Math.round(cut * 100) + '%', '| race week before race day', Math.round(totals['2027-05-10']), 'min');
+assert.ok(cut >= 0.4 && cut <= 0.6);
+assert.ok(totals['2027-05-10'] < totals['2027-05-03']);
+// hard runs move from short repeats to threshold to race pace
+const tue = m => weekAt(m)[1].name;
+assert.ok(/3 min/.test(tue('2027-01-04')) && /threshold/.test(tue('2027-02-01')) && /race pace/.test(tue('2027-03-29')) && /3 × 1 km race pace/.test(tue('2027-05-03')));
+// coming back from time off, a simulation turns into a long run
+const did = []; for (let d = '2026-12-07'; d <= '2027-02-07'; d = C.addDays(d, 1)) { const x = weekAt(C.mondayOf(d))[C.dayIndex(d)]; if (x.sport) did.push({ type: x.sport, start_date_local: d + 'T07:00:00', moving_time: 2400 }); }
+const back = C.planDays(settings, '2027-03-01', 7, { today: '2027-03-01', activities: did });
+assert.strictEqual(back[0].week.status, 'back'); assert.strictEqual(back[5].name, 'Long run'); assert.ok(/simulation/.test(back[5].notes[0]));
+// the same race on a Saturday also tapers and rests two days out
+const satRace = Object.assign({}, settings, { hyrox: Object.assign({}, hx, { date: '2027-05-08' }) });
+const sw = C.planDays(satRace, '2027-05-03', 7, { today: '2027-05-03' });
+assert.strictEqual(sw[5].type, 'hxRace'); assert.ok(!sw[3].sport); assert.strictEqual(sw[4].type, 'hxShakeout');
+
 // race week
 const week = C.planDays(settings, '2027-05-10', 8, { today: '2027-05-10' });
 week.forEach(s => console.log(s.date, (s.type || 'rest').padEnd(14), s.name, '|', s.summary || ''));
@@ -80,6 +107,15 @@ const sp = H.lapsToSplits([600].concat(laps16, [300]), false);
 assert.deepStrictEqual(sp.runs, [300, 290, 295, 300, 295, 300, 305, 310]);
 assert.deepStrictEqual(sp.st, [280, 150, 200, 260, 270, 110, 250, 340]);
 assert.strictEqual(sp.roxIncluded, true);
+assert.deepStrictEqual(sp.fixes, []);
+// stray and missed lap presses are repaired and reported, never silently shifted
+const dbl = laps16.slice(); dbl.splice(4, 1, 3, 292);
+const d1 = H.lapsToSplits(dbl, false, p);
+assert.deepStrictEqual([d1.runs, d1.st], [sp.runs, sp.st]); assert.strictEqual(d1.fixes[0].kind, 'merge');
+const miss = laps16.slice(); miss.splice(4, 2, 495);
+const m1 = H.lapsToSplits(miss, false, p);
+assert.strictEqual(m1.fixes[0].kind, 'split'); assert.strictEqual(m1.runs[2] + m1.st[2], 495); assert.deepStrictEqual(m1.est, ['run3', 'st3']);
+assert.deepStrictEqual(m1.runs.slice(3), sp.runs.slice(3)); assert.deepStrictEqual(m1.st.slice(3), sp.st.slice(3));
 assert.ok(H.lapsToSplits([1, 2, 3], false).error);
 const laps32 = []; for (let i = 0; i < 8; i++) laps32.push(280, 20, 240, 25);
 const sp32 = H.lapsToSplits(laps32, false); // auto-switches to Roxzone mode

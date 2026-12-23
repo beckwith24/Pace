@@ -45,7 +45,7 @@ def change(page, sel, value):
 
 with sync_playwright() as p:
     b = p.chromium.launch()
-    ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
+    ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, service_workers="block")
     page = ctx.new_page()
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.on("dialog", lambda d: d.accept())
@@ -192,7 +192,7 @@ with sync_playwright() as p:
             return route.fulfill(status=404, body="unknown " + url)
         route.fulfill(status=200, body=json.dumps(body), headers={"content-type": "application/json", "access-control-allow-origin": "*"})
 
-    ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
+    ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, service_workers="block")
     page = ctx.new_page()
     page.on("pageerror", lambda e: errors.append("live: " + str(e)))
     page.on("dialog", lambda d: d.accept())
@@ -225,6 +225,107 @@ with sync_playwright() as p:
     page.click("[data-action=res-save-pending]"); page.wait_for_timeout(300)
     expect(page, "75% simulation", "live result")
     shoot(page, "21_live_result")
+    page.click("[data-action=res-close]")
+
+    # a stray press is repaired, explained and saved only after a look
+    laps[:] = [{"elapsed_time": x} for x in [600, 262, 101, 268, 88, 4, 268, 140, 275, 150, 270, 113, 273, 50, 284, 440, 215, 300]]
+    page.click("[data-action=res-add][data-mode=import]")
+    page.click("[data-action=res-import][data-id=hx1]"); page.wait_for_timeout(600)
+    expect(page, "Check these first", "repaired import")
+    expect(page, "Extra press", "repaired import")
+    expect(page, "Missed press", "repaired import")
+    shoot(page, "22_repaired_import")
+    page.select_option("[data-res=pct]", "100"); page.wait_for_timeout(200)
+    if page.input_value("[data-res=pct]") != "100":
+        problems.append("distance choice was lost on the import screen")
+    page.select_option("[data-res=pct]", "75"); page.wait_for_timeout(200)
+    page.click("[data-action=res-manual-from]"); page.wait_for_timeout(200)
+    if page.input_value("[data-res=runs][data-i='2']") != "4:32":
+        problems.append("Edit splits should start from the repaired splits, got " + page.input_value("[data-res=runs][data-i='2']"))
+    page.click("[data-action=res-save-manual]"); page.wait_for_timeout(200)
+    page.click("[data-action=res-close]")
+
+    # backup, wipe, restore
+    page.click("nav [data-view=today]"); page.wait_for_timeout(200)
+    expect(page, "Back up your training log", "backup reminder")
+    shoot(page, "23_today_backup_reminder")
+    page.click("nav [data-view=settings]"); page.click("[data-action=go-sub][data-sub=backup]"); page.wait_for_timeout(200)
+    shoot(page, "24_backup")
+    with page.expect_download() as dl:
+        page.click("[data-action=backup]")
+    f = OUT / "backup.json"; dl.value.save_as(str(f))
+    saved = json.loads(f.read_text())
+    if "abc123" in f.read_text() or "apiKey" in saved["settings"]:
+        problems.append("the API key is in the backup file")
+    if len(saved["settings"]["hyrox"]["results"]) != 2:
+        problems.append("backup is missing results")
+    page.evaluate("(()=>{const s=JSON.parse(localStorage.getItem('pace.v1'));s.hyrox.results=[];s.hyrox.goal=5400;localStorage.setItem('pace.v1',JSON.stringify(s))})()")
+    page.reload(); page.wait_for_timeout(900)
+    page.click("nav [data-view=settings]"); page.click("[data-action=go-sub][data-sub=backup]")
+    page.set_input_files("[data-restore]", str(f)); page.wait_for_timeout(900)
+    st = page.evaluate("JSON.parse(localStorage.getItem('pace.v1'))")
+    if len(st["hyrox"]["results"]) != 2 or st["hyrox"]["goal"] != 4800 or st["apiKey"] != "abc123":
+        problems.append("restore did not bring everything back")
+    bad = OUT / "bad.json"; bad.write_text("{\"hello\":1}")
+    page.set_input_files("[data-restore]", str(bad)); page.wait_for_timeout(300)
+    if page.evaluate("JSON.parse(localStorage.getItem('pace.v1')).hyrox.results.length") != 2:
+        problems.append("a wrong file changed the settings")
+    page.click("nav [data-view=plan]"); page.wait_for_timeout(200)
+    expect(page, "weeks to race", "plan header counts down to the race")
+    shoot(page, "25_plan_week")
+
+    # ---- moving workouts ----
+    names = "(()=>[...document.querySelectorAll('.list .li')].map(e=>e.dataset.date.slice(5)+' '+e.querySelector('.li-name').textContent))()"
+    ovs = lambda: page.evaluate("JSON.parse(localStorage.getItem('pace.v1')).overrides")
+
+    def week(k=0):
+        page.click("nav [data-view=plan]"); page.wait_for_timeout(100)
+        return {x[:5]: x[6:] for x in page.evaluate(names)}
+    page.click("[data-action=week][data-d='1']"); page.wait_for_timeout(200)
+    before = week()
+    print("next week:", before)
+    # Thursday's compromised run -> Friday (rest)
+    page.click(".li[data-date='2026-12-17']"); page.wait_for_timeout(150)
+    page.click("[data-action=change][data-date='2026-12-17']"); page.click("#sheet [data-action=ch-move]"); page.wait_for_timeout(200)
+    page.screenshot(path=str(OUT / "26_move_sheet.png"))
+    page.click("[data-action=move-to][data-to='2026-12-18']"); page.wait_for_timeout(900)
+    wk = week()
+    if wk["12-18"] != before["12-17"] or wk["12-17"] != "Rest":
+        problems.append(f"move to a rest day went wrong: {wk}")
+    ev = {e["external_id"]: e["name"] for e in sent[-1]}
+    if "pace-2026-12-17" in ev or not ev.get("pace-2026-12-18", "").startswith("Compromised"):
+        problems.append(f"the watch calendar did not follow the move: {ev}")
+    # again, on to Saturday, which swaps with the long run
+    page.click(".li[data-date='2026-12-18']"); page.click("[data-action=change][data-date='2026-12-18']"); page.click("#sheet [data-action=ch-move]"); page.wait_for_timeout(150)
+    print("warnings shown:", page.inner_text("#sheet").count("Next to another hard day"))
+    page.click("[data-action=move-to][data-to='2026-12-19']"); page.wait_for_timeout(700)
+    wk = week()
+    if wk["12-19"] != before["12-17"] or wk["12-18"] != before["12-19"] or wk["12-17"] != "Rest":
+        problems.append(f"second move went wrong: {wk}")
+    page.click(".li[data-date='2026-12-17']"); page.wait_for_timeout(150)
+    expect(page, "Moved to Sat, Dec 19", "rest day says where its workout went")
+    shoot(page, "27_moved_day")
+    page.click("[data-action=reset]"); page.wait_for_timeout(700)
+    if week() != before or ovs():
+        problems.append(f"undo did not restore the week: {week()} {ovs()}")
+    # a customized workout survives move + undo
+    page.click(".li[data-date='2026-12-15']"); page.click("[data-action=change][data-date='2026-12-15']"); page.click("#sheet [data-action=ch-easier]"); page.wait_for_timeout(500)
+    custom = week()["12-15"]
+    page.click(".li[data-date='2026-12-15']"); page.click("[data-action=change][data-date='2026-12-15']"); page.click("#sheet [data-action=ch-move]"); page.click("[data-action=move-to][data-to='2026-12-16']"); page.wait_for_timeout(500)
+    wk = week()
+    if wk["12-16"] != custom or wk["12-15"] != before["12-16"]:
+        problems.append(f"custom swap went wrong: {wk}")
+    page.click(".li[data-date='2026-12-16']"); page.click("[data-action=reset]"); page.wait_for_timeout(500)
+    if week()["12-15"] != custom or week()["12-16"] != before["12-16"]:
+        problems.append(f"undo lost the customized workout: {week()}")
+    # a missed session can be done later
+    page.click("[data-action=week][data-d='-1']"); page.wait_for_timeout(150)
+    page.click(".li[data-date='2026-12-07']"); page.wait_for_timeout(150)
+    shoot(page, "28_missed_day")
+    page.click("[data-action=ch-move]"); page.click("[data-action=move-to][data-to='2026-12-13']"); page.wait_for_timeout(600)
+    wk = week()
+    if "HYROX strength" not in wk["12-13"] or wk["12-07"] != "Rest":
+        problems.append(f"moving a missed session went wrong: {wk}")
     b.close()
 
 srv.shutdown()

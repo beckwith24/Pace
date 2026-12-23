@@ -48,6 +48,35 @@ assert.ok(held.every(d => d.held));
 const notHeld = C.planDays(settings, '2026-10-19', 7, { today: '2026-10-19' });
 console.log('\nheld long ride', C.fmtDur(C.totalSec(held[6].blocks)), 'vs normal', C.fmtDur(C.totalSec(notHeld[6].blocks)));
 console.log(C.planNotes(held, {}));
+
+// ---- volume follows what really got done ----
+const doAll = (st, from, to) => { // everything the schedule asks for, as activities
+  const out = [];
+  for (let d = from; d <= to; d = C.addDays(d, 1)) { const x = C.planDays(st, d, 1, { today: from })[0]; if (x.sport) out.push({ type: x.sport, start_date_local: d + 'T07:00:00', moving_time: 2400 }); }
+  return out;
+};
+const longOn = (st, date, activities, today) => { const x = C.planDays(st, C.mondayOf(date), 7, { today: today || C.mondayOf(date), activities }); return { days: x, sec: Math.max.apply(null, x.map(d => C.totalSec(d.blocks))), w: x[0].week }; };
+const full = longOn(settings, '2026-11-30', doAll(settings, '2026-10-05', '2026-11-29'));
+assert.strictEqual(full.w.status, 'on');
+const gap1 = longOn(settings, '2026-11-30', doAll(settings, '2026-10-05', '2026-11-22'));
+const gap3 = longOn(settings, '2026-11-30', doAll(settings, '2026-10-05', '2026-11-08'));
+console.log('week 9 longest session: full', C.fmtDur(full.sec), '| 1 quiet week', C.fmtDur(gap1.sec), '| 3 quiet weeks', C.fmtDur(gap3.sec));
+assert.ok(gap1.sec < full.sec && gap3.sec < gap1.sec && gap3.sec <= full.sec * 0.7);
+assert.strictEqual(gap1.w.easeIn, undefined); assert.strictEqual(gap3.w.easeIn, true); assert.strictEqual(gap3.w.status, 'back');
+assert.ok(C.planNotes(gap3.days).some(n => /After 3 quiet weeks/.test(n.text)));
+// once back, volume climbs about 10% a week and never jumps
+const after = [0, 1, 2, 3].map(k => C.loadState(settings, C.addDays('2026-11-30', 7 * k), { today: '2026-11-30', activities: doAll(settings, '2026-10-05', '2026-11-08') }));
+for (let k = 1; k < 4; k++) if (!after[k].wi.deload && !after[k - 1].wi.deload) assert.ok(after[k].factor <= after[k - 1].factor * 1.11 + 1e-9);
+assert.strictEqual(after[1].wi.easeIn, true); assert.strictEqual(after[2].wi.easeIn, undefined);
+// sessions done on other days still count
+const shifted = doAll(settings, '2026-10-05', '2026-11-29').map(a => Object.assign({}, a, { start_date_local: C.addDays(a.start_date_local.slice(0, 10), C.dayIndex(a.start_date_local.slice(0, 10)) < 6 ? 1 : 0) + 'T07:00:00' }));
+assert.strictEqual(longOn(settings, '2026-11-30', shifted).w.status, 'on');
+// quiet weeks before you ever started don't count against you
+const late = longOn(settings, '2026-11-30', doAll(settings, '2026-10-26', '2026-11-29'));
+assert.ok(late.w.status !== 'back' && late.sec > gap3.sec);
+// a new 12-week block doesn't drop back to the beginning
+const f12 = C.targetFactor(C.weekInfo('2026-10-05', '2026-12-21')), f13 = C.targetFactor(C.weekInfo('2026-10-05', '2026-12-28'));
+console.log('block change', f12.toFixed(2), '->', f13.toFixed(2)); assert.ok(f13 > f12 * 0.7 && f13 > 1.3);
 // labels typed by the user can't inject durations, targets or repeats
 assert.strictEqual(C.safeLabel('Hill 30s at 90% z4'), 'Hill 30 sec at 90 percent zone 4');
 assert.strictEqual(C.safeLabel('- 4x strides 10m'), '4 times strides 10 min');

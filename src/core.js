@@ -46,7 +46,7 @@ const SESSION_TYPES = {
 };
 const TYPE_GROUPS = ['Run', 'Treadmill', 'Ride', 'Zwift', 'Hike', 'Strength', 'Rest'];
 // Extension points (HYROX registers here): build(type, date, settings) and raceDay(session, date, settings).
-const HOOKS = { build: null, raceDay: null };
+const HOOKS = { build: null, raceDay: null, week: null };
 
 const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -155,6 +155,8 @@ const SPORT_MATCH = {
 
 /* ---------- dates (local, YYYY-MM-DD strings) ---------- */
 function pad(n) { return String(n).padStart(2, '0'); }
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function niceDay(d) { return DAY_SHORT[dayIndex(d)] + ', ' + MONTHS[Number(d.slice(5, 7)) - 1] + ' ' + Number(d.slice(8)); }
 function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 function parseYmd(s) { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); }
 function addDays(s, n) { const d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); }
@@ -291,11 +293,77 @@ function weekInfo(planStart, date) {
   const phase = wib <= 4 ? 'Base building' : wib <= 8 ? 'Build' : 'Sharpen';
   return { week: w, block, wib, deload, phase, monday: addDays(start, (w - 1) * 7) };
 }
-function volumeFactor(wi) {
+/* Endurance volume if every week got done: +8% per building week. A new
+   12-week block starts at about three quarters of the last block's peak, so
+   long runs and rides never fall back to where they began. */
+const MAX_FACTOR = 2.25;
+function targetFactor(wi) {
+  if (wi.target != null) return wi.target; // race plans set their own curve
   const progressiveBefore = (wi.wib - 1) - Math.floor((wi.wib - 1) / 4);
-  let f = Math.pow(1.08, progressiveBefore) * Math.pow(1.12, wi.block);
-  if (wi.deload) f *= 0.7;
-  return f;
+  return Math.min(MAX_FACTOR, Math.pow(1.08, progressiveBefore) * Math.pow(1.5, wi.block));
+}
+function weekLoad(wi) { return wi.load != null ? wi.load : wi.deload ? 0.7 : 1; }
+function volumeFactor(wi) { return targetFactor(wi) * weekLoad(wi); }
+/* Where a date sits in the plan. With a race set, weeks to race day replace the 12-week blocks. */
+function planWeek(settings, date) {
+  const wi = weekInfo(settings.planStart, date);
+  if (!wi.deload && wi.wib % 4 === 3) wi.nextDeload = true;
+  return (HOOKS.week && HOOKS.week(wi, date, settings)) || wi;
+}
+
+/* ---------- what you actually did ---------- */
+/* Sessions per week from activities (any day, any sport, 10+ minutes) plus gym-mode logs. */
+function sessionsByWeek(ctx) {
+  const m = {};
+  const add = (d, key) => { const k = mondayOf(d); (m[k] = m[k] || new Set()).add(d + key); };
+  (ctx.activities || []).forEach(a => {
+    const d = (a.start_date_local || '').slice(0, 10), sec = Number(a.moving_time || a.elapsed_time || 0);
+    if (!d || a.type === 'Walk' || (sec && sec < 600)) return;
+    add(d, catOf(a.type));
+  });
+  (ctx.gymDates || []).forEach(d => add(d, 'strength'));
+  return m;
+}
+function plannedSessions(settings) {
+  const sched = settings.schedule || DEFAULT_SCHEDULE;
+  return DAY_KEYS.filter(k => sched[k] && sched[k] !== 'rest' && SESSION_TYPES[sched[k]]).length;
+}
+/* Volume for the week holding `date`, following what got done:
+   60%+ of last week's sessions -> grow as planned (10% a week while catching up),
+   40-60% -> hold, under 40% -> step back 15% for each quiet week.
+   Two or more quiet weeks in a row also buy one or two easier weeks on return. */
+const QUIET_STEP = 0.85, MIN_FACTOR = 0.6, HISTORY_WEEKS = 13;
+function loadState(settings, date, ctx) {
+  ctx = ctx || {};
+  const wi = planWeek(settings, date), key = wi.monday;
+  const cache = ctx.cache || (ctx.cache = {});
+  if (cache[key]) return cache[key];
+  const thisMon = mondayOf(ctx.today || date), oldest = addDays(thisMon, -7 * HISTORY_WEEKS);
+  const did = ctx.activities ? (cache.did || (cache.did = sessionsByWeek(ctx))) : null;
+  const planned = plannedSessions(settings);
+  let f = null, prevT = null, quiet = 0, ease = 0, lastRate = 1, grew = false, away = 0, started = false;
+  for (let m = mondayOf(settings.planStart || date); m <= wi.monday; m = addDays(m, 7)) {
+    const T = targetFactor(m === wi.monday ? wi : planWeek(settings, m));
+    if (f == null) { f = T; prevT = T; continue; }
+    const pm = addDays(m, -7), known = did && planned > 0 && pm < thisMon && pm >= oldest;
+    const rate = known ? Math.min(1, (did[pm] ? did[pm].size : 0) / planned) : 1;
+    const before = f;
+    if (rate >= 0.4) started = true;
+    if (!started) f = Math.min(T, f); // the plan waits at its starting volume until the first real week
+    else if (rate >= 0.6) {
+      f = Math.min(T, f * (f < prevT * 0.98 ? Math.max(T / prevT, 1.1) : T / prevT));
+      quiet = 0; ease = Math.max(0, ease - 1);
+    } else if (rate >= 0.4) {
+      f = Math.min(T, f); quiet = 0; ease = Math.max(0, ease - 1);
+    } else {
+      f = Math.min(T, Math.max(MIN_FACTOR, f * QUIET_STEP)); quiet++; ease = Math.min(2, quiet - 1); away = quiet;
+    }
+    grew = f > before * 1.01; lastRate = rate; prevT = T;
+  }
+  if (ease > 0) wi.easeIn = true;
+  const status = !started && lastRate < 0.4 ? 'start' : quiet ? 'back' : ease ? 'easein' : lastRate < 0.6 ? 'hold' : f < prevT * 0.97 ? 'rebuild' : 'on';
+  Object.assign(wi, { status, quiet, away, grew });
+  return (cache[key] = { wi, factor: f * weekLoad(wi), held: status !== 'on' });
 }
 
 /* ---------- step helpers ---------- */
@@ -306,7 +374,7 @@ function easyZone(settings) { return settings && settings.easyCeiling === false 
 /* ---------- builders ---------- */
 function buildEndurance(type, date, wi, factor, settings) {
   const base = { easyRun: 25, longRun: 40, easyRide: 40, longRide: 55, tmEasy: 25, hike: 50, longHike: 90, zwiftEasy: 40 }[type];
-  const min = round5(base * factor);
+  const min = Math.max(20, round5(base * factor));
   const t = SESSION_TYPES[type];
   const z = easyZone(settings);
   const notes = [];
@@ -326,6 +394,7 @@ function buildEndurance(type, date, wi, factor, settings) {
 }
 
 function buildQualityRun(date, wi, settings, treadmill) {
+  if (wi.easeIn) wi = Object.assign({}, wi, { deload: true }); // coming back from time off: short and light
   const z = easyZone(settings);
   const warm = hr('Warm up', 600, [2, 2], 'warm');
   const cool = hr('Cool down', 480, [1, 1], 'cool');
@@ -367,6 +436,7 @@ function buildQualityRun(date, wi, settings, treadmill) {
 }
 
 function buildZwiftQuality(date, wi) {
+  if (wi.easeIn) wi = Object.assign({}, wi, { deload: true });
   let reps, workMin, lo, hi, restMin, name;
   if (wi.deload) { reps = 3; workMin = 5; lo = 85; hi = 88; restMin = 3; name = 'Zwift · easy sweet spot'; }
   else if (wi.wib <= 3) { reps = 3; workMin = [6, 8, 10][wi.wib - 1]; lo = 88; hi = 93; restMin = 3; name = 'Zwift · sweet spot'; }
@@ -397,7 +467,7 @@ function liftBlocks(key, sets) {
   return blocks;
 }
 function buildLift(type, date, wi) {
-  const sets = wi.deload ? 2 : (wi.block === 0 && wi.wib <= 2 ? 2 : 3);
+  const sets = wi.deload || wi.easeIn ? 2 : (wi.block === 0 && wi.wib <= 2 ? 2 : 3);
   const lift = LIFTS[type];
   const notes = type === 'core' ? ['Move slowly and breathe. Stretches are holds, not reps.'] : ['When you hit every rep on every set, go up 5 lb next time.'];
   return { date, type, sport: 'WeightTraining', hard: false, name: lift.name, focus: lift.focus, blocks: liftBlocks(type, sets), notes };
@@ -407,11 +477,11 @@ function restSession(date) { return { date, type: 'rest', sport: null, hard: fal
 
 function buildSession(type, date, settings, opts) {
   opts = opts || {};
-  const wi = weekInfo(settings.planStart, date);
-  let factor = volumeFactor(wi);
-  if (opts.holdProgression && !wi.deload && wi.wib > 1) factor = volumeFactor(Object.assign({}, wi, { wib: wi.wib - 1, deload: (wi.wib - 1) % 4 === 0 }));
-  let s;
-  if (type && type.indexOf('hx') === 0) s = (HOOKS.build && HOOKS.build(type, date, settings, opts)) || restSession(date);
+  const state = opts.state || loadState(settings, date, opts);
+  const wi = state.wi, factor = state.factor;
+  let s = HOOKS.build && type ? HOOKS.build(type, date, settings, { state }) : null;
+  if (s) { /* built by the race plan */ }
+  else if (type && type.indexOf('hx') === 0) s = restSession(date);
   else if (!type || !SESSION_TYPES[type] || type === 'rest') s = restSession(date);
   else if (type === 'qualityRun') s = buildQualityRun(date, wi, settings, false);
   else if (type === 'tmQuality') s = buildQualityRun(date, wi, settings, true);
@@ -522,7 +592,7 @@ function adapt(session, r, settings) {
   if (r.band === 'rest') {
     if (s.sport === 'WeightTraining') {
       return Object.assign(s, { type: 'rest', sport: null, name: 'Rest (was ' + session.name + ')', summary: 'Optional 10 min mobility', blocks: [], hard: false, adjusted: true,
-        notes: [why + ', so strength moves to another day.'] });
+        notes: [why + ', so skip strength today. To do it later, tap Change, then Move to another day.'] });
     }
     if (s.sport === 'VirtualRide') {
       Object.assign(s, { name: 'Recovery spin', hard: false, blocks: [pw('Easy spin', 1200, 45, 55, { rpm: [85, 95] })], notes: [why + ', so today is an optional 20 min easy spin.'] });
@@ -613,55 +683,47 @@ function activitiesByDate(acts) {
   (acts || []).forEach(a => { const d = (a.start_date_local || '').slice(0, 10); if (!d) return; (m[d] = m[d] || []).push(a.type); });
   return m;
 }
-function isDone(session, actMap) {
+function isDone(session, actMap, gymDates) {
   if (!session.sport) return false;
+  if (session.sport === 'WeightTraining' && gymDates && gymDates.includes(session.date)) return true;
   const types = actMap[session.date] || [];
   return types.some(t => (SPORT_MATCH[session.sport] || []).includes(t));
 }
-function weekCompletion(settings, monday, actMap, upTo) {
-  let planned = 0, done = 0;
-  for (let i = 0; i < 7; i++) {
-    const d = addDays(monday, i);
-    if (d >= upTo) break;
-    const type = (settings.schedule || DEFAULT_SCHEDULE)[DAY_KEYS[i]];
-    if (!type || type === 'rest' || !SESSION_TYPES[type]) continue;
-    planned++;
-    if (isDone({ date: d, sport: SESSION_TYPES[type].sport }, actMap)) done++;
-  }
-  return { planned, done, rate: planned ? done / planned : 1 };
-}
-
 /* ---------- the plan ---------- */
 function planDays(settings, from, n, ctx) {
   ctx = ctx || {};
   const today = ctx.today || from;
+  const lctx = { today, activities: ctx.activities, gymDates: ctx.gymDates };
   const actMap = activitiesByDate(ctx.activities);
   const sched = settings.schedule || DEFAULT_SCHEDULE;
   const out = [];
   for (let i = 0; i < n; i++) {
     const date = addDays(from, i);
-    const wi = weekInfo(settings.planStart, date);
-    let hold = false;
-    if (ctx.activities && wi.week > 1) {
-      const prev = weekCompletion(settings, addDays(wi.monday, -7), actMap, wi.monday);
-      hold = prev.planned > 0 && prev.rate < 0.6;
-    }
+    const state = loadState(settings, date, lctx);
     const ov = ctx.overrides && ctx.overrides[date];
     let s;
-    if (ov) {
-      s = Object.assign(clone(ov), { date, week: wi, held: false, adjusted: false, edited: true });
+    if (ov && ov.moved) {
+      // A planned session moved here from another day: it still follows the plan and your readiness.
+      s = buildSession(ov.type, ov.from, settings, { state: loadState(settings, ov.from, lctx) });
+      s.date = date; s.moved = true; s.from = ov.from; s.held = state.held; s.week = state.wi;
+      if (HOOKS.raceDay) s = HOOKS.raceDay(s, date, settings);
+      if (date === today && !s.race) s = adapt(s, ctx.readiness, settings);
+      s.notes = (s.notes || []).concat(['Moved from ' + niceDay(ov.from) + '.']);
+    } else if (ov) {
+      s = Object.assign(clone(ov), { date, week: state.wi, held: false, adjusted: false, edited: true });
       s.blocks = s.blocks || [];
       s.hard = s.sport ? isHard(s) : false;
       s.summary = summarize(s);
       s.notes = (s.notes || []).filter(n => n.indexOf('You edited') !== 0 && n.indexOf('You changed') !== 0);
-      s.notes.unshift('You changed this workout, so readiness changes leave it alone.');
+      if (s.movedTo) s.notes = ['Moved to ' + niceDay(s.movedTo) + '.'];
+      else s.notes.unshift(s.sport ? 'You changed this workout, so readiness changes leave it alone.' : 'You made this a rest day.');
     } else {
-      s = buildSession(sched[DAY_KEYS[dayIndex(date)]], date, settings, { holdProgression: hold });
-      s.held = hold;
+      s = buildSession(sched[DAY_KEYS[dayIndex(date)]], date, settings, { state });
+      s.held = state.held;
       if (HOOKS.raceDay) s = HOOKS.raceDay(s, date, settings);
       if (date === today && !s.race) s = adapt(s, ctx.readiness, settings);
     }
-    s.done = isDone(s, actMap);
+    s.done = isDone(s, actMap, ctx.gymDates);
     s.status = s.type === 'rest' || !s.sport ? 'rest' : s.done ? 'done' : date < today ? (ctx.activities ? 'missed' : 'past') : date === today ? 'today' : 'upcoming';
     out.push(s);
   }
@@ -671,13 +733,21 @@ function planDays(settings, from, n, ctx) {
 function planNotes(days) {
   const notes = [];
   days.forEach(d => { if (d.adjusted && d.notes[0]) notes.push({ tone: 'warn', text: DAY_SHORT[dayIndex(d.date)] + ': ' + d.notes[0] }); });
-  const first = days[0];
-  if (first && first.week.deload) notes.push({ tone: 'info', text: 'Recovery week: volume drops about 30% so the last three weeks sink in.' });
-  else if (first && first.week.wib % 4 === 3) notes.push({ tone: 'info', text: 'Next week is a recovery week with about 30% less volume.' });
-  if (days.some(d => d.held)) notes.push({ tone: 'warn', text: 'Last week was short on sessions, so volume holds instead of growing.' });
-  else if (first && !first.week.deload && first.week.wib > 1) notes.push({ tone: 'good', text: 'Endurance time grows about 8% this week, under the 10% cap.' });
+  const first = days[0], w = first && first.week;
+  if (w) {
+    if (w.note) notes.push(w.note);
+    else if (w.deload) notes.push({ tone: 'info', text: 'Recovery week: volume drops about 30% so the last few weeks sink in.' });
+    else if (w.nextDeload) notes.push({ tone: 'info', text: 'Next week is a recovery week with about 30% less volume.' });
+    const n = w.away, wks = n + ' quiet week' + (n > 1 ? 's' : '');
+    if (w.status === 'start') notes.push({ tone: 'info', text: 'Volume stays at the starting level until you\'ve done most of a week, then grows about 8% a week.' });
+    else if (w.status === 'back') notes.push({ tone: 'warn', text: 'After ' + wks + ', running and riding time restarts lower and builds back about 10% a week.' + (w.easeIn ? ' Hard sessions are lighter for ' + (n > 2 ? 'two weeks.' : 'a week.') : '') });
+    else if (w.status === 'easein') notes.push({ tone: 'warn', text: 'Still easing back in after ' + wks + ', so hard sessions stay lighter this week.' });
+    else if (w.status === 'hold') notes.push({ tone: 'warn', text: 'Last week was short on sessions, so volume holds instead of growing.' });
+    else if (w.status === 'rebuild') notes.push({ tone: 'info', text: 'Building back to the full plan, about 10% a week.' });
+    else if (w.grew && !w.deload && !w.note) notes.push({ tone: 'good', text: 'Endurance time grows about 8% this week, under the 10% cap.' });
+  }
   const missed = days.filter(d => d.status === 'missed');
-  if (missed.length) notes.push({ tone: 'info', text: missed.length + ' missed session' + (missed.length > 1 ? 's' : '') + ' this week. They are not stacked onto other days.' });
+  if (missed.length) notes.push({ tone: 'info', text: missed.length + ' missed session' + (missed.length > 1 ? 's' : '') + ' this week. Open one to move it to another day, or let it go.' });
   return notes;
 }
 
@@ -754,7 +824,7 @@ const PaceCore = {
   ymd, parseYmd, addDays, daysBetween, mondayOf, dayIndex, dateRange,
   estMaxHr, maxHrFor, zoneTops, zoneRanges, pzLevel, fmtDur, fmtMin, fmtClock, fmtHours, icuDur, zoneLabel, zoneBpm, pwLabel, pwWatts, rpmLabel, targetLabel,
   exImage, catOf, kindOf, stepLevel, totalSec, flatSteps, eachStep, intensitySplit, zoneTime, usesPower, isHard, summarize, liftLabel, liftBlocks, safeLabel, clone,
-  weekInfo, volumeFactor, buildSession, restSession, readiness, readinessSeries, rolling, mean, adapt, easyVersion, toIndoor, toOutdoor,
+  weekInfo, planWeek, targetFactor, volumeFactor, loadState, niceDay, buildSession, restSession, readiness, readinessSeries, rolling, mean, adapt, easyVersion, toIndoor, toOutdoor,
   activitiesByDate, isDone, planDays, planNotes, weeklyVolume, icuText, toEvent, externalId, hr, pw, HOOKS,
 };
 if (typeof module !== 'undefined') module.exports = PaceCore;

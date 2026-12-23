@@ -45,7 +45,7 @@ with sync_playwright() as p:
     b = p.chromium.launch()
 
     # ---------------- Part 1: demo mode ----------------
-    ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
+    ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, service_workers="block")
     page = ctx.new_page()
     page.on("pageerror", lambda e: errors.append("demo: " + str(e)))
     page.route("https://fonts.googleapis.com/**", lambda r: r.abort())
@@ -136,7 +136,7 @@ with sync_playwright() as p:
             return
         respond(route)
 
-    ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
+    ctx = b.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, service_workers="block")
     page = ctx.new_page()
     page.on("pageerror", lambda e: errors.append("live: " + str(e)))
     page.route("https://fonts.googleapis.com/**", lambda r: r.abort())

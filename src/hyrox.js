@@ -137,7 +137,7 @@
     else if (weeksOut <= 7) { phase = 'Race-specific'; key = 'specific'; }
     else if (weeksOut <= 15) { phase = 'Build'; key = 'build'; }
     else { phase = 'Base'; key = 'base'; }
-    return { daysOut, weeksOut, phase, key, deload: [8, 12, 16, 20].includes(weeksOut), sim: SIM_WEEKS[weeksOut] || 0 };
+    return { daysOut, weeksOut, phase, key, deload: weeksOut >= 4 && weeksOut % 4 === 0, sim: SIM_WEEKS[weeksOut] || 0 };
   }
   const PHASES = [
     { key: 'base', label: 'Base', about: 'Aerobic running, strength and learning every station.' },
@@ -145,6 +145,28 @@
     { key: 'specific', label: 'Race-specific', about: 'Race pace, simulations at 50%, 75% and 100%.' },
     { key: 'taper', label: 'Taper', about: 'Volume drops, intensity stays. Arrive fresh.' },
   ];
+
+  /* Race plan for the core planner: volume climbs 8% per building week to a
+     75-minute long run and stays there, easing every 4th week counted back from
+     race day, a little two weeks out, then the taper (see raceDay). */
+  const PEAK_FACTOR = 1.9;
+  function raceWeek(wi, date, settings) {
+    const raw = settings.hyrox;
+    if (!raw || !raw.on || !raw.date) return null;
+    const mon = wi.monday, ph = phaseOf(mon, raw), w = ph.weeksOut;
+    if (w < 0) {
+      return Object.assign(wi, { race: { key: 'after', weeksOut: w }, phase: 'After the race', target: 1.2, deload: w === -1, load: w === -1 ? 0.6 : 1, nextDeload: false,
+        note: w === -1 ? { tone: 'info', text: 'Recovery week after the race: keep it light and see how your legs feel.' } : null });
+    }
+    let building = 0;
+    for (let m = C.mondayOf(settings.planStart || date); m <= mon; m = C.addDays(m, 7)) if (!phaseOf(m, raw).deload) building++;
+    const prog = Math.max(0, building - 1);
+    const note = w === 0 ? { tone: 'good', text: 'Race week: short, sharp and rested.' }
+      : w === 1 ? { tone: 'good', text: 'Taper: about half the usual endurance time, with a little race-pace work so you stay sharp.' }
+        : w === 2 ? { tone: 'info', text: 'Last solid week. Volume eases about 15% ahead of the taper.' } : null;
+    return Object.assign(wi, { race: { key: ph.key, weeksOut: w }, phase: ph.phase, prog, target: Math.min(PEAK_FACTOR, Math.pow(1.08, prog)),
+      deload: ph.deload, load: ph.deload ? 0.7 : w === 2 ? 0.85 : 1, nextDeload: !ph.deload && w - 1 >= 4 && (w - 1) % 4 === 0, note });
+  }
 
   /* ---------- stations in training: real or substitute ---------- */
   function singlesStationSec(hx, i) {
@@ -191,7 +213,7 @@
 
   /* ---------- sessions ---------- */
   function hxSession(date, type, sport, name, blocks, notes, extra) {
-    return Object.assign({ date, type, sport, name, blocks, notes: notes.filter(Boolean), hyrox: true, hard: false }, extra || {});
+    return Object.assign({ date, type, sport, name, blocks, notes: notes.filter(Boolean), hyrox: true, hard: false, phased: true }, extra || {});
   }
   function liftB(move, sets, reps, ex, perSet) {
     const b = { label: '', sec: sets * (perSet || 120), zone: null, kind: 'lift', move, sets, reps, ex: ex || null, perSet: perSet || 120 };
@@ -233,9 +255,38 @@
     return hxSession(date, 'hxStations', 'WeightTraining', name, [{ label: 'Warm up: easy movement', sec: 300, zone: null, kind: 'warm' }].concat(blocks), notes.concat([subsNote(hx)]), { focus: 'HYROX stations' });
   }
 
+  /* Tuesday's hard run, counted back from race day: short repeats in the base,
+     threshold blocks in the build, 1 km repeats at race pace from 7 weeks out. */
+  function buildQuality(date, hx, ph, wi, treadmill) {
+    const light = ph.deload || wi.easeIn, w = ph.weeksOut, n = wi.prog || 0;
+    const paceSec = r5(sum(plan(hx).runs) / 8);
+    const easy = C.hr(treadmill ? 'Flat, easy' : 'Easy', 120, [1, 2], 'rec');
+    let reps, work, what, notes = [];
+    const timed = (r, min, zone, label, text) => { reps = r; work = C.hr(label, min * 60, zone, 'work'); what = r + ' × ' + min + ' min' + (text ? ' ' + text : ''); };
+    const km = r => {
+      reps = r; what = r + ' × 1 km race pace';
+      work = Object.assign(C.hr('Race pace', paceSec, [3, 4], 'work'), treadmill ? {} : { dist: 1000 });
+      notes.push('Race pace is ' + C.fmtClock(paceSec) + ' per km (' + C.fmtClock(paceSec * 1.609344) + ' per mile), from your race plan.');
+    };
+    if (light) timed(4, 1, [3, 3], 'Pick up', 'pickups');
+    else if (ph.key === 'raceweek') km(2);
+    else if (ph.key === 'taper') km(3);
+    else if (ph.key === 'specific') km(ph.sim ? 4 : w === 2 ? 5 : 6);
+    else if (ph.key === 'build') {
+      const [r, min] = { 15: [3, 6], 14: [3, 7], 13: [4, 6], 11: [3, 8], 10: [3, 8], 9: [3, 10] }[w] || [3, 6];
+      timed(r, min, [4, 4], 'Threshold', 'threshold');
+      notes.push('Threshold is comfortably hard: you could say a short sentence, not hold a conversation.');
+    } else if (n < 2) timed(4 + n, 1, [3, 3], 'Pick up', 'pickups');
+    else timed(Math.min(5, 1 + n), 3, [4, 4], 'Work');
+    if (treadmill) notes.unshift('Start it from the Treadmill activity on your watch. Set 1% incline.');
+    return { date, type: treadmill ? 'tmQuality' : 'qualityRun', sport: 'Run', treadmill: !!treadmill, hard: true, phased: true,
+      name: (treadmill ? 'Treadmill · ' : 'Run · ') + what,
+      blocks: [C.hr('Warm up', 600, [1, 2], 'warm'), { repeat: reps, label: 'Intervals', steps: [work, easy] }, C.hr('Cool down', 480, [1, 1], 'cool')], notes };
+  }
+
   function buildCompromised(date, hx, ph) {
     const k = ph ? ph.key : 'base';
-    let rounds = { base: 3, build: 4, specific: 5, taper: 3, raceweek: 2, after: 3 }[k] || 3;
+    let rounds = { base: 3, build: 4, specific: 5, taper: 2, raceweek: 2, after: 3 }[k] || 3;
     if (ph && ph.deload) rounds -= 1;
     const frac = Math.min({ base: 0.25, build: 0.35, specific: 0.5, taper: 0.4, raceweek: 0.3 }[k] || 0.3, share(hx));
     const weekIdx = Math.floor(C.daysBetween('2026-01-05', C.mondayOf(date)) / 7);
@@ -290,15 +341,25 @@
     return hxSession(date, 'hxRecovery', 'Run', 'Recovery jog or walk', [C.hr('Very easy', 1200, [1, 1], 'easy')], ['Only if your legs feel okay. Rest is fine too.']);
   }
 
-  function build(type, date, settings) {
-    const hx = normalize(settings.hyrox);
-    const ph = phaseOf(date, hx);
+  function build(type, date, settings, opts) {
+    const isHx = type.indexOf('hx') === 0, quality = type === 'qualityRun' || type === 'tmQuality';
+    if (!isHx && !quality) return null;
+    const hx = normalize(settings.hyrox), wi = (opts && opts.state && opts.state.wi) || C.planWeek(settings, date);
+    if (quality) {
+      if (!hx.on || !hx.date) return null;
+      const p = phaseOf(date, hx);
+      return p.daysOut > 0 ? buildQuality(date, hx, p, wi, type === 'tmQuality') : null;
+    }
+    let ph = phaseOf(date, hx);
+    if (ph && wi.easeIn) ph = Object.assign({}, ph, { deload: true });
     if (type === 'hxStations') return buildStations(date, hx, ph);
     if (type === 'hxCompromised') return buildCompromised(date, hx, ph);
     if (type === 'hxLong') {
-      if (ph && ph.sim && ph.daysOut > 6) return buildSim(date, hx, ph.sim);
-      const s = C.buildSession('longRun', date, settings);
+      const sim = ph && ph.daysOut > 6 ? ph.sim : 0;
+      if (sim && !wi.easeIn) return buildSim(date, hx, sim);
+      const s = C.buildSession('longRun', date, settings, opts);
       s.name = 'Long run';
+      if (sim) s.notes = ['This was a ' + sim + '% simulation. You\'re easing back in, so it\'s a long run instead.'].concat(s.notes || []);
       return s;
     }
     if (type === 'hxSim') return buildSim(date, hx, 100);
@@ -311,7 +372,7 @@
     o.blocks.forEach(b => {
       if (b.repeat) { const was = b.repeat; b.repeat = Math.max(1, Math.round(b.repeat * k)); o.name = o.name.replace(new RegExp('\\b' + was + ' ×'), b.repeat + ' ×'); return; }
       if (b.kind === 'lift') { b.sets = Math.max(1, Math.min(b.sets, k < 0.7 ? 2 : 3)); b.sec = b.sets * (b.perSet || 120); b.label = C.liftLabel(b); return; }
-      if (!b.dist && !b.lap && (b.kind === 'easy' || b.kind === 'warm')) b.sec = Math.max(300, Math.round(b.sec * k / 60) * 60);
+      if (!b.dist && !b.lap && (b.kind === 'easy' || b.kind === 'warm')) b.sec = Math.max(300, Math.round(b.sec * k / 300) * 300);
     });
     if (o.type === 'hxCompromised') {
       const first = o.blocks.findIndex(b => b.kind === 'work');
@@ -335,8 +396,15 @@
     if (d === 0) out = buildRace(date, h);
     else if (d === 1) out = buildShakeout(date);
     else if (d === 2) out = Object.assign(C.restSession(date), { name: 'Rest', notes: ['Two days out: rest so your legs are fresh.'] });
-    else if (d >= 3 && d <= 6 && s.sport) out = scaleSession(s.type === 'hxSim' ? buildCompromised(date, h, phaseOf(date, h)) : s, 0.6, 'Race week: about 40% less volume, same intensity.');
-    else if (d >= 7 && d <= 13 && s.sport) out = scaleSession(s, 0.8, 'Taper: about 20% less volume.');
+    else if (d >= 3 && s.sport) {
+      const ph = phaseOf(date, h), key = ph.key;
+      if (key === 'raceweek' || key === 'taper') {
+        // Stations, compromised runs and race-pace runs already have taper versions; everything else is halved here.
+        const note = key === 'raceweek' ? 'Race week: about half the usual time, so your legs arrive fresh.' : 'Taper: about half the usual time, so your legs arrive fresh.';
+        if (s.type === 'hxSim') out = Object.assign(buildCompromised(date, h, ph), { notes: ['Too close to the race for a simulation, so this is a short compromised run.'] });
+        else if (!s.phased) out = scaleSession(s, 0.5, note);
+      }
+    }
     else if (d < 0 && d >= -3) out = buildRecovery(date, -d);
     if (out !== s) {
       out.summary = out.summary || C.summarize(out);
@@ -360,24 +428,68 @@
     if (n.length === 3) return Math.round(n[0] * 3600 + n[1] * 60 + n[2]);
     return null;
   }
-  /* laps: seconds in order. Returns {runs, st, rox|null, roxIncluded} or {error}. */
-  function lapsToSplits(laps, roxLaps) {
+  /* Line up watch laps with the race. Handles a warm-up or cool-down lap, double
+     presses (a stray short lap) and missed presses (one lap covering two parts),
+     by finding the cheapest match against the plan at any overall speed. Every
+     repair is reported in `fixes`, and split times are marked as estimates. */
+  function alignLaps(L, segs) {
+    const n = L.length, M = segs.length, INF = 1e9;
+    let best = null;
+    for (let k = 0.55; k <= 1.85; k *= 1.06) {
+      const c = (x, e) => Math.abs(Math.log(x / (k * e)));
+      const D = [], B = [];
+      for (let i = 0; i <= n; i++) { D.push(new Array(M + 1).fill(INF)); B.push(new Array(M + 1).fill(null)); }
+      for (let i = 0; i <= Math.min(2, n); i++) D[i][0] = 0.25 * i; // laps before Run 1
+      for (let i = 0; i <= n; i++) for (let j = 0; j <= M; j++) {
+        if (D[i][j] >= INF) continue;
+        const go = (di, dj, cost) => { if (i + di <= n && j + dj <= M && D[i][j] + cost < D[i + di][j + dj]) { D[i + di][j + dj] = D[i][j] + cost; B[i + di][j + dj] = [di, dj]; } };
+        if (i < n && j < M) go(1, 1, c(L[i], segs[j].sec));
+        for (let m = 2; m <= 3; m++) {
+          if (i + m <= n && j < M) { const part = L.slice(i, i + m), tiny = Math.min.apply(null, part) < 15; go(m, 1, (tiny ? 0.2 : 0.9) * (m - 1) + c(sum(part), segs[j].sec)); }
+          if (i < n && j + m <= M) go(1, m, 0.9 * (m - 1) + c(L[i], sum(segs.slice(j, j + m).map(s => s.sec))));
+        }
+      }
+      for (let t = 0; t <= Math.min(2, n); t++) {
+        const cost = D[n - t][M] + 0.25 * t;
+        if (best && cost >= best.cost) continue;
+        const ops = [];
+        let i = n - t, j = M;
+        while (j > 0) { const [di, dj] = B[i][j] || [0, 0]; if (!dj) break; ops.unshift({ i: i - di, j: j - dj, di, dj }); i -= di; j -= dj; }
+        if (j === 0 && cost < INF) best = { cost, ops, skipped: i, trailing: t, k };
+      }
+    }
+    return best;
+  }
+  /* laps: seconds in order. Returns {runs, st, rox|null, roxIncluded, fixes, est} or {error}. */
+  function lapsToSplits(laps, roxLaps, p) {
     laps = (laps || []).filter(x => x > 0);
-    const E = roxLaps ? 32 : 16;
-    let L = laps;
-    if (L.length === E + 1) L = L.slice(1); // a warm-up or start lap before Run 1
-    else if (L.length === E + 2) L = L.slice(1, -1);
-    if (L.length !== E) {
-      if (!roxLaps && laps.length >= 32 && laps.length <= 34) return lapsToSplits(laps, true);
-      if (roxLaps && laps.length >= 16 && laps.length <= 18) return lapsToSplits(laps, false);
-      return { error: 'Found ' + laps.length + ' laps; a full race needs ' + E + (roxLaps ? ' (run, Roxzone in, station, Roxzone out × 8).' : ' (a run and a station × 8).') };
-    }
-    const runs = [], st = [], rox = [];
+    p = p || plan(normalize({}));
+    const wants = roxLaps ? 32 : 16;
+    if (laps.length < 12 || laps.length > 40) return { error: 'Found ' + laps.length + ' laps; a full race needs ' + wants + (roxLaps ? ' (run, Roxzone in, station, Roxzone out × 8).' : ' (a run and a station × 8).') };
+    const rox = laps.length >= 25, segs = segments(p, rox), M = segs.length;
+    const m = alignLaps(laps, segs);
+    const repairs = m ? m.ops.filter(o => o.di !== 1 || o.dj !== 1) : [];
+    const fit = m ? (m.cost - 0.25 * (m.skipped + m.trailing) - repairs.reduce((t, o) => t + (o.di > 1 ? (Math.min.apply(null, laps.slice(o.i, o.i + o.di)) < 15 ? 0.2 : 0.9) * (o.di - 1) : 0.9 * (o.dj - 1)), 0)) / M : 9;
+    if (!m || fit > 0.42 || repairs.length > 4) return { error: 'Found ' + laps.length + ' laps, but they don\'t line up with 8 runs and 8 stations.' };
+    const secs = new Array(M), est = [], fixes = [];
+    m.ops.forEach(o => {
+      const part = laps.slice(o.i, o.i + o.di), names = segs.slice(o.j, o.j + o.dj).map(s => s.label);
+      if (o.dj === 1) {
+        secs[o.j] = sum(part);
+        if (o.di > 1) fixes.push({ kind: 'merge', text: 'Extra press: joined laps ' + (o.i + 1) + '–' + (o.i + o.di) + ' (' + part.map(C.fmtClock).join(' + ') + ') into ' + names[0] + '.' });
+      } else {
+        const tot = sum(segs.slice(o.j, o.j + o.dj).map(s => s.sec));
+        let left = part[0];
+        for (let q = 0; q < o.dj; q++) { const v = q === o.dj - 1 ? left : Math.round(part[0] * segs[o.j + q].sec / tot); secs[o.j + q] = v; left -= v; est.push(segs[o.j + q].key); }
+        fixes.push({ kind: 'split', text: 'Missed press: lap ' + (o.i + 1) + ' (' + C.fmtClock(part[0]) + ') covered ' + names.join(' and ') + '. Split in the same ratio as your plan, so those times are estimates.' });
+      }
+    });
+    const runs = [], st = [], rx = [];
     for (let i = 0; i < 8; i++) {
-      if (roxLaps) { runs.push(L[i * 4]); rox.push(L[i * 4 + 1] + L[i * 4 + 3]); st.push(L[i * 4 + 2]); }
-      else { runs.push(L[i * 2]); st.push(L[i * 2 + 1]); }
+      if (rox) { runs.push(secs[i * 4]); rx.push(secs[i * 4 + 1] + secs[i * 4 + 3]); st.push(secs[i * 4 + 2]); }
+      else { runs.push(secs[i * 2]); st.push(secs[i * 2 + 1]); }
     }
-    return { runs, st, rox: roxLaps ? rox : null, roxIncluded: !roxLaps };
+    return { runs, st, rox: rox ? rx : null, roxIncluded: !rox, fixes, est };
   }
   function intervalsToLaps(resp) {
     const arr = Array.isArray(resp) ? resp : resp && (resp.icu_intervals || resp.intervals || resp.laps);
@@ -474,6 +586,7 @@
   if (!C.TYPE_GROUPS.includes('HYROX')) C.TYPE_GROUPS.splice(C.TYPE_GROUPS.length - 1, 0, 'HYROX');
   C.HOOKS.build = build;
   C.HOOKS.raceDay = raceDay;
+  C.HOOKS.week = raceWeek;
 
   const PaceHyrox = {
     STATIONS, DIVS, EQUIP, BENCH, PHASES, SIM_WEEKS, DEFAULT_HX, vol,

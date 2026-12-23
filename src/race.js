@@ -30,21 +30,11 @@
       esc(HX.div(h).label + ' · ' + ph.phase + ' · goal ' + clock(HX.planTotal(HX.plan(h)))) + '</span></span>' + ICON.chev + '</button>';
   }
 
-  function alignedPlanStart(raceDate) {
-    // Start the run progression so its recovery weeks line up with the HYROX ones.
-    let m = C.mondayOf(today());
-    for (let k = 0; k < 4; k++) {
-      const wk = Math.round(C.daysBetween(m, C.mondayOf(raceDate)) / 7);
-      if (((wk % 4) + 4) % 4 === 3) return m;
-      m = C.addDays(m, -7);
-    }
-    return C.mondayOf(today());
-  }
   function scheduleIsHyrox() { return C.DAY_KEYS.some(k => String(S.schedule[k]).indexOf('hx') === 0); }
   function applyHyroxWeek() {
     const h = hx();
     S.schedule = HX.TEMPLATE_WEEK(h.equip);
-    if (h.date) S.planStart = alignedPlanStart(h.date);
+    if (!S.planStart) S.planStart = C.mondayOf(today());
     saveSettings();
   }
 
@@ -226,15 +216,18 @@
   }
   function importPanel(h, A) {
     if (A.laps) {
-      const sp = HX.lapsToSplits(A.laps, h.roxLaps);
+      const sp = HX.lapsToSplits(A.laps, h.roxLaps, planFor({ kind: A.kind || 'sim', pct: A.pct || 100 }, h));
       if (sp.error) {
+        UI.race.pending = null;
         return '<section class="card warn-card"><b>Those laps don\'t match a race</b><span class="muted small">' + esc(sp.error) + ' Check that Intervals.icu shows the activity split by your watch laps, or type the splits in.</span><div class="tiny">Laps found: ' + A.laps.map(clock).join(', ') + '</div><button class="btn" data-action="res-manual-from">Type them in instead</button></section>';
       }
       UI.race.pending = Object.assign({ id: 'r' + Date.now(), date: A.date, name: A.name, kind: A.kind || 'sim', pct: A.pct || 100, source: 'intervals', activityId: A.id }, sp);
-      const r = UI.race.pending;
-      return '<section class="card"><span class="eyebrow">FOUND ' + A.laps.length + ' LAPS</span><b>' + esc(A.name) + '</b><span class="muted small">' + esc(fmtDate(A.date)) + ' · ' + clock(HX.resultTotal(r)) + '</span>' + kindPctFields(r) +
-        '<div class="tbl-wrap"><table class="tbl"><tbody>' + r.runs.map((x, i) => '<tr><td>Run ' + (i + 1) + '</td><td class="num">' + clock(x) + '</td><td>' + esc(HX.STATIONS[i].short) + '</td><td class="num">' + clock(r.st[i]) + '</td></tr>').join('') + '</tbody></table></div>' +
-        '<button class="btn primary" data-action="res-save-pending">Save result</button></section>';
+      const r = UI.race.pending, isEst = k => sp.est.includes(k);
+      const cell = (sec, key) => '<td class="num' + (isEst(key) ? ' est' : '') + '">' + (isEst(key) ? '~' : '') + clock(sec) + '</td>';
+      return '<section class="card"><span class="eyebrow">FOUND ' + A.laps.length + ' LAPS</span><b>' + esc(A.name) + '</b><span class="muted small">' + esc(fmtDate(A.date)) + ' · ' + clock(HX.resultTotal(r)) + '</span>' +
+        (sp.fixes.length ? '<div class="why">' + ICON.warn + '<span><b>Check these first.</b> Your laps didn\'t line up exactly, so Pace repaired them:</span></div>' + sp.fixes.map(f => '<div class="bullet warn"><span>•</span><span>' + esc(f.text) + '</span></div>').join('') : '') + kindPctFields(r) +
+        '<div class="tbl-wrap"><table class="tbl"><tbody>' + r.runs.map((x, i) => '<tr><td>Run ' + (i + 1) + '</td>' + cell(x, 'run' + (i + 1)) + '<td>' + esc(HX.STATIONS[i].short) + '</td>' + cell(r.st[i], 'st' + (i + 1)) + '</tr>').join('') + '</tbody></table></div>' +
+        '<button class="btn primary" data-action="res-save-pending">' + (sp.fixes.length ? 'Looks right, save it' : 'Save result') + '</button><button class="btn" data-action="res-manual-from">' + ICON.edit + ' Edit splits first</button></section>';
     }
     const from = C.addDays(today(), -90);
     const acts = (D.activities || []).filter(a => (a.start_date_local || '').slice(0, 10) >= from && C.catOf(a.type) === 'run').sort((a, b) => (b.start_date_local || '').localeCompare(a.start_date_local || '')).slice(0, 15);
@@ -336,7 +329,9 @@
     },
     'res-manual-from': () => {
       const A = UI.race.add, f = emptyForm(hx());
-      (A.laps || []).slice(0, 16).forEach((s, n) => { (n % 2 ? f.st : f.runs)[Math.floor(n / 2)] = clock(s); });
+      const r = UI.race.pending; // already lined up and repaired; otherwise start from the raw laps
+      if (r && r.activityId === A.id) { f.runs = r.runs.map(clock); f.st = r.st.map(clock); f.kind = r.kind; f.pct = r.pct; if (r.rox) f.roxTotal = clock(r.rox.reduce((a, b) => a + b, 0)); }
+      else (A.laps || []).slice(0, 16).forEach((s, n) => { (n % 2 ? f.st : f.runs)[Math.floor(n / 2)] = clock(s); });
       f.date = A.date || f.date; f.name = A.name || f.name;
       UI.race.add = { mode: 'manual', form: f }; render();
     },
@@ -378,7 +373,9 @@
       if (k === 'runs' || k === 'st') tgt[k][Number(el.dataset.i)] = el.value.trim();
       else if (k === 'pct') tgt.pct = Number(el.value);
       else tgt[k] = el.value;
-      if (k === 'kind') { if (el.value === 'race') tgt.pct = 100; render(); }
+      if (k === 'kind' && el.value === 'race') tgt.pct = 100;
+      if (!UI.race.add.form) { UI.race.add.kind = tgt.kind; UI.race.add.pct = tgt.pct; } // imported laps are matched again for the new size
+      if (k === 'kind' || (k === 'pct' && !UI.race.add.form)) render();
       return true;
     }
     return false;

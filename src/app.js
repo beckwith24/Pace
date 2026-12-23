@@ -3,13 +3,13 @@
   const C = PaceCore, LIB = PaceLibrary, CH = PaceCharts;
   const LS_KEY = 'pace.v1', DATA_KEY = 'pace.data.v1';
   const BASE = 'https://intervals.icu/api/v1';
-  const VERSION = '2.1';
+  const VERSION = '2.2';
   const C1 = '#3987e5', C2 = '#d95926';
 
   const DEFAULTS = {
     apiKey: '', athleteId: '0', age: 36, maxHr: '', planStart: '',
     schedule: Object.assign({}, C.DEFAULT_SCHEDULE), easyCeiling: true, autoSend: true, lastSent: '',
-    overrides: {}, units: 'imperial', hyrox: null,
+    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '',
   };
   const ZONE_OPTIONS = [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [1, 2], [2, 3], [3, 4], [4, 5]];
   const PW_OPTIONS = [[45, 55], [56, 65], [65, 75], [76, 85], [88, 93], [95, 100], [100, 105], [106, 120], [120, 150]];
@@ -28,7 +28,9 @@
     out.hyrox = PaceHyrox.normalize(s.hyrox);
     return out;
   }
-  function saveSettings() { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) { /* private mode */ } }
+  function saveSettings() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(S)); return true; } catch (e) { return false; /* private mode or full */ }
+  }
 
   let S = loadSettings();
   const EMPTY = () => ({ wellness: [], activities: [], events: [], sport: [], athlete: null, loaded: false, syncedAt: null, error: '' });
@@ -341,6 +343,7 @@
     indoor: svg('<path d="M3 11l9-7 9 7v9H3z"/><path d="M9 20v-6h6v6"/>', 20),
     outdoor: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>', 20),
     book: svg('<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>', 20),
+    move: svg('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M9 15.5h6M12.5 13l2.5 2.5-2.5 2.5"/>', 20),
     download: svg('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', 18),
     hyrox: svg('<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/><path d="M14 17h6M17 14v6"/>', 22),
     flag: svg('<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>', 20),
@@ -387,6 +390,7 @@
   function pill(s) {
     if (s.status === 'done') return '<span class="pill good">' + ICON.check + 'Done</span>';
     if (s.status === 'missed') return '<span class="pill red">Missed</span>';
+    if (s.moved || s.movedTo) return '<span class="pill blue">Moved</span>';
     if (s.edited) return '<span class="pill blue">Changed</span>';
     if (s.adjusted) return '<span class="pill amber">Adjusted</span>';
     return '';
@@ -426,7 +430,7 @@
     return '<section class="card workout"><div class="row-between"><span class="eyebrow">' + esc(eyebrow) + ' · ' + esc(KIND_LABEL[C.kindOf(s)].toUpperCase()) + '</span>' + pill(s) + '</div>' +
       '<button class="sess" data-action="open" data-date="' + s.date + '"><span class="sess-icon k-' + C.kindOf(s) + '">' + kindIcon(s) + '</span><span class="grow"><span class="sess-name">' + esc(s.name) + '</span><span class="muted">' + esc(isRest ? 'Rest day · optional 10 min mobility' : s.summary) + '</span></span>' + ICON.chev + '</button>' +
       (isRest ? '' : (s.sport === 'WeightTraining' ? thumbs(s) : shapeBar(s, 34))) +
-      ((s.adjusted || s.edited) && s.notes[0] ? '<div class="why">' + ICON.info + '<span>' + esc(s.notes[0]) + '</span></div>' : '') +
+      ((s.adjusted || s.edited || s.moved) && s.notes[0] ? '<div class="why">' + ICON.info + '<span>' + esc(s.notes[0]) + '</span></div>' : '') +
       '<div class="grid2"><button class="btn primary" data-action="open" data-date="' + s.date + '">' + (isRest ? 'View day' : 'View workout') + '</button><button class="btn" data-action="change" data-date="' + s.date + '">' + ICON.swap + ' Change</button></div>' +
       watchLine(s) + '</section>';
   }
@@ -440,7 +444,7 @@
   }
   function viewToday() {
     const t = today(), r = ready(), s = sessionFor(t);
-    return header('Today', fmtDate(t, 'long')) + banner() + raceStrip() + readinessCard(r) + workoutCard(s, 'TODAY') + weekStrip(plan(C.mondayOf(t), 7)) + sendBlock();
+    return header('Today', fmtDate(t, 'long')) + banner() + raceStrip() + backupStrip() + readinessCard(r) + workoutCard(s, 'TODAY') + weekStrip(plan(C.mondayOf(t), 7)) + sendBlock();
   }
 
   /* ---------------- Plan ---------------- */
@@ -457,7 +461,8 @@
     });
     const planned = days.filter(d => d.sport && d.date < t).length, done = days.filter(d => d.status === 'done').length;
     const ep = easy + hard ? Math.round(easy / (easy + hard) * 100) : 100;
-    let h = header('Plan', 'Week ' + wi.week + ' · ' + wi.phase + (wi.deload ? ' · recovery week' : '')) + banner();
+    const where = wi.race && wi.race.weeksOut > 0 ? wi.phase + ' · ' + wi.race.weeksOut + (wi.race.weeksOut === 1 ? ' week' : ' weeks') + ' to race' : wi.race ? wi.phase : 'Week ' + wi.week + ' · ' + wi.phase;
+    let h = header('Plan', where + (wi.deload ? ' · recovery week' : '')) + banner();
     h += '<div class="weeknav"><button class="icon-btn" data-action="week" data-d="-1" aria-label="Previous week"' + (UI.planWeek <= -8 ? ' disabled' : '') + '>' + ICON.back + '</button><b>' + esc(label) + '</b><button class="icon-btn flip" data-action="week" data-d="1" aria-label="Next week"' + (UI.planWeek >= 6 ? ' disabled' : '') + '>' + ICON.back + '</button></div>';
     h += '<section class="card"><div class="row-between"><b>' + C.fmtMin(total) + ' planned</b><span class="muted small">' + (planned ? done + ' of ' + planned + ' done so far' : days.filter(d => d.sport).length + ' sessions') + '</span></div>' +
       '<div class="split" role="img" aria-label="Planned time by sport">' + Object.keys(byCat).filter(k => byCat[k]).map(k => '<div style="flex:' + byCat[k] + ';background:' + C.SPORT_CATS[k].color + '"></div>').join('') + '</div>' +
@@ -570,7 +575,8 @@
       if (act) h += '<button class="btn" data-action="open-act" data-id="' + esc(act.id) + '">See what you did: ' + esc(act.name || act.type) + '</button>';
     }
     if (canChange) h += '<div class="grid2"><button class="btn" data-action="change" data-date="' + s.date + '">' + ICON.swap + ' Change</button>' + (s.sport ? '<button class="btn" data-action="edit">' + ICON.edit + ' Edit steps</button>' : '<button class="btn" data-action="ch-library" data-date="' + s.date + '">' + ICON.plus + ' Add workout</button>') + '</div>';
-    if (s.edited && canChange) h += '<button class="btn ghost" data-action="reset" data-date="' + s.date + '">Reset to the plan</button>';
+    if (s.status === 'missed' && canMove(s) && s.date >= C.addDays(today(), -13)) h += '<button class="btn primary" data-action="ch-move" data-date="' + s.date + '">' + ICON.move + ' Do it another day</button>';
+    if ((s.edited || s.moved) && (canChange || s.movedTo)) h += '<button class="btn ghost" data-action="reset" data-date="' + s.date + '">' + (movedWith(s.date).length > 1 ? 'Undo the move' : 'Reset to the plan') + '</button>';
     h += watchLine(s);
     if (canChange && s.sport) h += sendBlock();
     return h;
@@ -586,15 +592,17 @@
       if (s.treadmill || s.sport === 'VirtualRide') o.push({ a: 'ch-outdoor', i: ICON.outdoor, t: 'Move outside', d: s.sport === 'VirtualRide' ? 'Power targets become heart rate zones' : 'Same workout on the road' });
     }
     o.push({ a: 'ch-library', i: ICON.book, t: s.sport ? 'Swap for a library workout' : 'Add a workout from the library', d: 'Pick from 46 runs, rides, Zwift, hikes and lifts' });
+    if (canMove(s)) o.push({ a: 'ch-move', i: ICON.move, t: 'Move to another day', d: 'Swaps with whatever is planned there' });
     if (s.sport) o.push({ a: 'ch-edit', i: ICON.edit, t: 'Edit steps', d: 'Change durations, targets, repeats or exercises' });
     if (s.sport) o.push({ a: 'ch-rest', i: ICON.rest, t: 'Make it a rest day', d: 'Removes it from your watch' });
-    if (s.edited) o.push({ a: 'reset', i: ICON.swap, t: 'Reset to the plan', d: 'Undo your changes for this day' });
+    if (s.edited || s.moved) o.push({ a: 'reset', i: ICON.swap, t: movedWith(s.date).length > 1 ? 'Undo the move' : 'Reset to the plan', d: movedWith(s.date).length > 1 ? 'Puts ' + movedWith(s.date).map(d => fmtDate(d, 'day')).join(' and ') + ' back to the plan' : 'Undo your changes for this day' });
     return o;
   }
   function renderSheet() {
     const el = document.getElementById('sheet');
     if (!UI.sheet) { el.hidden = true; el.innerHTML = ''; document.body.classList.remove('sheet-open'); return; }
     const s = sessionFor(UI.sheet.date);
+    if (UI.sheet.move) { renderMoveSheet(el, s); return; }
     el.innerHTML = '<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab"></div>' +
       '<h2 id="sheet-title">' + esc(s.name) + '</h2><div class="sub">' + esc(fmtDate(s.date, 'long')) + '</div><div class="sheet-list">' +
       sheetOptions(s).map(o => '<button class="sheet-opt" data-action="' + o.a + '" data-date="' + s.date + '"><span class="so-icon">' + o.i + '</span><span class="grow"><b>' + esc(o.t) + '</b><span class="muted small">' + esc(o.d) + '</span></span></button>').join('') +
@@ -614,8 +622,61 @@
     else toast(msg + ' It goes to your watch when it\'s within 7 days.');
   }
   function resetDay(date) {
-    delete S.overrides[date]; saveSettings(); UI.sheet = null; renderSheet(); render();
-    afterChange(date, 'Back to the planned workout.');
+    const days = movedWith(date), back = {};
+    // Undoing a move keeps a workout you customized: it goes back to the day it came from.
+    if (days.length > 1) days.forEach(d => { const o = S.overrides[d]; if (o && o.movedFrom) { const c = C.clone(o); delete c.movedFrom; back[o.movedFrom] = c; } });
+    days.forEach(d => { delete S.overrides[d]; });
+    Object.assign(S.overrides, back);
+    saveSettings(); UI.sheet = null; renderSheet(); render();
+    afterChange(days.find(within7) || date, days.length > 1 ? 'Move undone.' : 'Back to the planned workout.');
+  }
+
+  /* ---------------- move to another day ---------------- */
+  // Every day tied to this one by a move, so undoing never leaves a workout twice or not at all.
+  function movedWith(date) {
+    const seen = new Set([date]), queue = [date];
+    while (queue.length) {
+      const d = queue.pop(), ov = S.overrides[d] || {}, next = [ov.moved && ov.from, ov.movedFrom, ov.movedTo];
+      Object.keys(S.overrides).forEach(k => { const o = S.overrides[k]; if ((o.moved && o.from === d) || o.movedFrom === d || o.movedTo === d) next.push(k); });
+      next.forEach(k => { if (k && !seen.has(k)) { seen.add(k); queue.push(k); } });
+    }
+    return Array.from(seen).filter(d => d === date || S.overrides[d]).sort();
+  }
+  const scheduled = d => S.schedule[C.DAY_KEYS[C.dayIndex(d)]] || 'rest';
+  const nearRace = d => { const h = hx(); if (!h.on || !h.date) return false; const k = C.daysBetween(d, h.date); return k <= 2 && k >= -3; }; // these days are set by the race
+  const canMove = s => !s.done && !nearRace(s.date) && (!!s.sport || (s.adjusted && scheduled(s.date) !== 'rest'));
+  /* What `src` holds, written as an override for `dst`. null = dst's own plan covers it. */
+  function carry(src, dst) {
+    const ov = S.overrides[src];
+    if (ov && ov.moved) return ov.from === dst ? null : C.clone(ov);
+    if (ov && ov.sport) { const c = C.clone(ov), home = c.movedFrom || src; delete c.movedFrom; return home === dst ? c : Object.assign(c, { movedFrom: home }); }
+    if (!ov && scheduled(src) !== 'rest') return { moved: true, from: src, type: scheduled(src) };
+    return scheduled(dst) === 'rest' ? null : { type: 'rest', sport: null, name: 'Rest', blocks: [], notes: [], movedTo: src };
+  }
+  function moveWorkout(from, to) {
+    const name = sessionFor(from).name.replace(/^Rest \(was (.*)\)$/, '$1'), a = carry(from, to);
+    // A missed day can't take a workout in exchange, so there the new day's workout is replaced instead.
+    const b = from < today() ? { type: 'rest', sport: null, name: 'Rest', blocks: [], notes: [], movedTo: to } : carry(to, from);
+    // Days that point at either of these days follow the workout to its new place.
+    Object.keys(S.overrides).forEach(k => { const o = S.overrides[k]; if (k !== from && k !== to) o.movedTo = o.movedTo === from ? to : o.movedTo === to ? from : o.movedTo; });
+    [[to, a], [from, b]].forEach(([d, o]) => { if (o) S.overrides[d] = o; else delete S.overrides[d]; });
+    saveSettings(); UI.sheet = null; renderSheet(); render();
+    afterChange(within7(from) ? from : to, 'Moved ' + name + ' to ' + fmtDate(to) + '.');
+  }
+  function moveOptions(date) {
+    const days = plan(C.addDays(today(), -1), 16), s = sessionFor(date);
+    return days.slice(1, 15).filter(d => d.date !== date && !d.done && !nearRace(d.date)).map(d => {
+      const i = days.indexOf(d), near = s.hard ? [days[i - 1], days[i + 1]].filter(x => x && x.hard && x.date !== date) : [];
+      return { d, warn: near.length ? 'Next to another hard day (' + near.map(x => C.DAY_SHORT[C.dayIndex(x.date)]).join(', ') + ')' : '' };
+    });
+  }
+  function renderMoveSheet(el, s) {
+    el.innerHTML = '<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab"></div>' +
+      '<h2 id="sheet-title">Move ' + esc(s.name) + '</h2><div class="sub">From ' + esc(fmtDate(s.date, 'long')) + '. ' + (s.date < today() ? 'If the new day has a workout, this one replaces it.' : 'If the new day has a workout, the two swap.') + '</div><div class="sheet-list">' +
+      moveOptions(s.date).map(({ d, warn }) => '<button class="sheet-opt" data-action="move-to" data-date="' + s.date + '" data-to="' + d.date + '"><span class="li-day"><b>' + C.DAY_SHORT[C.dayIndex(d.date)] + '</b>' + C.parseYmd(d.date).getDate() + '</span><span class="grow"><b>' + esc(d.sport ? (s.date < today() ? 'Instead of ' : 'Swap with ') + d.name : 'Rest day') + '</b><span class="muted small' + (warn ? ' warn-text' : '') + '">' + esc(warn || (d.sport ? d.summary : 'Free')) + '</span></span></button>').join('') +
+      '</div><button class="btn ghost" data-action="sheet-close">Cancel</button></div>';
+    el.hidden = false; document.body.classList.add('sheet-open');
+    const first = el.querySelector('.sheet-opt'); if (first) first.focus();
   }
 
   /* ---------------- Library ---------------- */
@@ -842,13 +903,65 @@
     keys.splice(keys.indexOf('id'), 1); keys.unshift('id');
     const q = v => v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
     const csv = [keys.join(',')].concat(rows.map(r => keys.map(k => q(r[k])).join(','))).join('\n');
-    const name = 'pace-wellness-' + today() + '.csv', blob = new Blob([csv], { type: 'text/csv' });
-    try {
-      const file = new File([blob], name, { type: 'text/csv' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) { navigator.share({ files: [file], title: name }).catch(() => {}); return; }
-    } catch (e) { /* fall back to a download */ }
+    saveFile('pace-wellness-' + today() + '.csv', csv, 'text/csv');
+  }
+  /* Share sheet on iPhone (Save to Files, AirDrop…), a download elsewhere. Resolves false if you cancel. */
+  async function saveFile(name, text, type) {
+    const blob = new Blob([text], { type });
+    let file = null;
+    try { file = new File([blob], name, { type }); } catch (e) { /* old browser */ }
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return true; }
+      catch (e) { if (e && e.name === 'AbortError') return false; /* otherwise fall back to a download */ }
+    }
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    return true;
+  }
+
+  /* ---------------- backup ---------------- */
+  function backupCounts(s) {
+    const h = PaceHyrox.normalize(s.hyrox), n = (x, one) => x + ' ' + one + (x === 1 ? '' : 's');
+    const out = [];
+    if (h.results.length) out.push(n(h.results.length, 'race result'));
+    if (h.benchmarks.length) out.push(n(h.benchmarks.length, 'benchmark'));
+    const g = s.gym && s.gym.log ? s.gym.log.length : 0;
+    if (g) out.push(n(g, 'gym workout'));
+    const ch = Object.keys(s.overrides || {}).length;
+    if (ch) out.push(n(ch, 'changed day'));
+    return out;
+  }
+  async function saveBackup() {
+    const data = Object.assign({}, S); delete data.apiKey; delete data.lastBackup; delete data.backupSnooze;
+    const ok = await saveFile('pace-backup-' + today() + '.json', JSON.stringify({ app: 'pace', format: 1, version: VERSION, savedAt: new Date().toISOString(), settings: data }, null, 1), 'application/json');
+    if (!ok) { toast('Backup canceled.'); return; }
+    S.lastBackup = new Date().toISOString(); S.backupSnooze = ''; saveSettings(); render(); toast('Backup saved.');
+  }
+  async function restoreBackup(file) {
+    let b = null;
+    try { b = JSON.parse(await file.text()); } catch (e) { /* not JSON */ }
+    if (!b || b.app !== 'pace' || !b.settings || typeof b.settings !== 'object') { toast('That isn\'t a Pace backup file.', true); return; }
+    const what = backupCounts(b.settings);
+    if (!confirm('Replace everything in Pace on this phone with the backup from ' + new Date(b.savedAt).toLocaleDateString() + (what.length ? ' (' + what.join(', ') + ')' : '') + '? Your Intervals.icu key stays as it is.')) return;
+    const keep = { apiKey: S.apiKey, athleteId: S.athleteId };
+    const before = localStorage.getItem(LS_KEY);
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify(Object.assign({}, b.settings, keep, { lastSent: '', lastBackup: b.savedAt })));
+      S = loadSettings(); render();
+    } catch (e) {
+      if (before != null) localStorage.setItem(LS_KEY, before);
+      S = loadSettings(); render(); toast('That backup couldn\'t be read, so nothing changed.', true); return;
+    }
+    toast('Backup restored.');
+    if (!isDemo()) loadAll();
+  }
+  const backupAge = () => (S.lastBackup ? C.daysBetween(C.ymd(new Date(S.lastBackup)), today()) : null);
+  function backupStrip() {
+    const h = hx(), worth = h.results.length + h.benchmarks.length + (S.gym && S.gym.log ? S.gym.log.length : 0);
+    if (!worth || isDemo()) return '';
+    const age = backupAge();
+    if ((age != null && age < 30) || (S.backupSnooze && S.backupSnooze > today())) return '';
+    return '<section class="card note-card">' + ICON.download + '<div class="grow"><b>Back up your training log</b><div class="muted small">' + (age == null ? 'Your results are only on this phone.' : 'Last backup was ' + age + ' days ago.') + '</div><div class="note-actions"><button class="link" data-action="backup">Save a backup</button><button class="link quiet" data-action="backup-later">Later</button></div></div></section>';
   }
 
   /* ---------------- Settings ---------------- */
@@ -864,7 +977,7 @@
       srow('watch', 'Watch, alerts & units', (S.autoSend ? 'Auto-send on' : 'Auto-send off') + ' · ' + (IMP() ? 'miles' : 'kilometers'), ICON.strength) + '</div>';
     const H = hx();
     h += '<span class="eyebrow">RACE</span><div class="sgroup"><button class="srow" data-action="race-open-setup"><span class="so-icon">' + ICON.flag + '</span><span class="grow"><b>HYROX race</b><span class="muted small">' + esc(H.on && H.date ? (H.event || 'HYROX') + ' · ' + fmtDate(H.date) + ' · ' + HX.div(H).label : 'Off · set a race date to train for it') + '</span></span>' + ICON.chev + '</button></div>';
-    h += '<span class="eyebrow">ABOUT</span><div class="sgroup">' + srow('about', 'About Pace', 'Credits, your data, reset', ICON.info) + '</div>';
+    h += '<span class="eyebrow">ABOUT</span><div class="sgroup">' + srow('backup', 'Backup', S.lastBackup ? 'Last saved ' + timeAgo(S.lastBackup) : 'Never saved', ICON.download) + srow('about', 'About Pace', 'Credits, your data, reset', ICON.info) + '</div>';
     return h;
   }
   function viewSettingsSub() {
@@ -917,6 +1030,13 @@
         tg('easyCeiling', 'Easy-day ceiling', 'Easy steps target Zone 1–2, so the watch only alerts when you go too hard.') + '</section>' +
         '<section class="card"><span class="eyebrow">UNITS</span><div class="seg" role="group" aria-label="Units"><button aria-pressed="' + IMP() + '" data-action="units" data-u="imperial">Miles · feet</button><button aria-pressed="' + !IMP() + '" data-action="units" data-u="metric">Kilometers · meters</button></div></section>' +
         '<section class="card flat"><span class="eyebrow">HOW ALERTS WORK</span><div class="kv"><b>Step changes</b><span class="muted small">The fenix beeps, buzzes and shows the next step with its target.</span></div><div class="kv"><b>Out-of-zone alerts</b><span class="muted small">Every run, ride and hike step carries a heart rate zone, so the watch alerts when you leave it.</span></div><div class="kv"><b>Beep or vibrate</b><span class="muted small">Set on the watch: hold MENU → Activities & Apps → Run (or Bike) → Settings → Alerts / Tones.</span></div></section>';
+    }
+    if (UI.sub === 'backup') {
+      const what = backupCounts(S);
+      return header('Backup', S.lastBackup ? 'Last saved ' + timeAgo(S.lastBackup) : 'Never saved', back) +
+        '<section class="card"><b>Save a backup</b><span class="muted small">One file with your schedule, changes, race plan, benchmarks, results and gym log' + (what.length ? ' (' + esc(what.join(', ')) + ')' : '') + '. Choose <b>Save to Files</b> to keep it in iCloud. Your Intervals.icu key is left out.</span><button class="btn primary" data-action="backup">' + ICON.download + ' Save a backup</button></section>' +
+        '<section class="card"><b>Restore</b><span class="muted small">Replaces what\'s in Pace on this phone. On a new phone, connect Intervals.icu again afterwards.</span><label class="btn filebtn">Choose a backup file<input type="file" accept=".json,application/json" data-restore="1"></label></section>' +
+        '<section class="card flat small"><p class="muted">Activities, HRV and sleep live in Intervals.icu, so they come back by themselves.</p></section>';
     }
     if (UI.sub === 'about') {
       return header('About Pace', 'Version ' + VERSION, back) +
@@ -1151,6 +1271,8 @@
     },
     'ch-indoor': el => { const s = sessionFor(el.dataset.date); applyOverride(s.date, C.toIndoor(s), s.sport === 'Ride' ? 'Moved to Zwift.' : 'Moved to the treadmill.'); },
     'ch-outdoor': el => { const s = sessionFor(el.dataset.date); applyOverride(s.date, C.toOutdoor(s, settings()), 'Moved outside.'); },
+    'ch-move': el => { UI.sheet = { date: el.dataset.date, move: true }; renderSheet(); },
+    'move-to': el => moveWorkout(el.dataset.date, el.dataset.to),
     'ch-rest': el => applyOverride(el.dataset.date, null, 'Made it a rest day.'),
     'ch-edit': el => { startEdit(el.dataset.date); render(); goTop(); },
     'ch-library': el => { UI.sheet = null; renderSheet(); UI.lib.pick = { date: el.dataset.date }; UI.lib.open = null; UI.view = 'library'; UI.detail = null; render(); goTop(); },
@@ -1177,6 +1299,8 @@
     'open-day': el => { UI.data.day = el.dataset.date; render(); goTop(); },
     'day-back': () => { UI.data.day = null; render(); },
     export: () => exportCsv(),
+    backup: () => saveBackup(),
+    'backup-later': () => { S.backupSnooze = C.addDays(today(), 7); saveSettings(); render(); },
     units: el => { S.units = el.dataset.u; saveSettings(); render(); },
     'reset-all': () => {
       if (!confirm('Remove your API key, schedule, edits and cached data from this phone?')) return;
@@ -1200,6 +1324,7 @@
   document.addEventListener('change', e => {
     const el = e.target;
     if (UI.edit && (el.dataset.ed || el.dataset.ef)) { editField(el); return; }
+    if (el.dataset.restore) { const f = el.files && el.files[0]; el.value = ''; if (f) restoreBackup(f); return; }
     if (raceField(el)) return;
     if (el.dataset.setting) {
       const k = el.dataset.setting, was = S[k];
@@ -1220,6 +1345,9 @@
   /* ---------------- start ---------------- */
   loadCache();
   render();
+  // Offline copy of the app, and ask the phone not to clear Pace's storage when space runs low.
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js').catch(() => {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   window.addEventListener('pageshow', () => loadAll());
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || isDemo()) return;
