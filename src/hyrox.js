@@ -51,7 +51,7 @@
   const DEFAULT_HX = {
     on: false, date: '', event: '', division: 'doubles-men', partner: '', goal: 0, roxLaps: false,
     equip: { kb: true, wb: true, sandbag: false, ski: false, row: false, sled: false, bike: true, treadmill: false },
-    custom: null, benchmarks: [], results: [],
+    custom: null, pair: null, me: '', estLog: [], benchmarks: [], results: [],
   };
   function normalize(hx) {
     const o = Object.assign({}, DEFAULT_HX, hx || {});
@@ -60,6 +60,7 @@
     if (!(o.goal > 0)) o.goal = DIVS[o.division].goal;
     o.benchmarks = Array.isArray(o.benchmarks) ? o.benchmarks : [];
     o.results = Array.isArray(o.results) ? o.results : [];
+    o.estLog = Array.isArray(o.estLog) ? o.estLog : [];
     return o;
   }
 
@@ -201,7 +202,7 @@
   function runStep(hx, frac, zone, label) {
     const p = plan(hx), runSec = sum(p.runs) / 8;
     const dist = Math.round(1000 * frac / 250) * 250 || 250;
-    return { label: label || 'Run', sec: r5(runSec * dist / 1000), dist, zone: zone || [3, 4], kind: 'work' };
+    return { label: label || 'Run', sec: r5(runSec * dist / 1000), dist, zone: zone || C.RACE_ZONE.slice(), kind: 'work' };
   }
   function subsNote(hx) {
     const eq = hx.equip || {}, miss = [];
@@ -265,7 +266,7 @@
     const timed = (r, min, zone, label, text) => { reps = r; work = C.hr(label, min * 60, zone, 'work'); what = r + ' × ' + min + ' min' + (text ? ' ' + text : ''); };
     const km = r => {
       reps = r; what = r + ' × 1 km race pace';
-      work = Object.assign(C.hr('Race pace', paceSec, [3, 4], 'work'), treadmill ? {} : { dist: 1000 });
+      work = Object.assign(C.hr('Race pace', paceSec, C.RACE_ZONE.slice(), 'work'), treadmill ? {} : { dist: 1000 });
       notes.push('Race pace is ' + C.fmtClock(paceSec) + ' per km (' + C.fmtClock(paceSec * 1.609344) + ' per mile), from your race plan.');
     };
     if (light) timed(4, 1, [3, 3], 'Pick up', 'pickups');
@@ -294,7 +295,7 @@
     const blocks = [C.hr('Warm up', 600, [1, 2], 'warm')];
     for (let r = 0; r < rounds; r++) {
       const i = (start + r) % 8;
-      blocks.push(runStep(hx, 1, [3, 4], 'Run ' + (r + 1) + ', race effort'));
+      blocks.push(runStep(hx, 1, C.RACE_ZONE.slice(), 'Run ' + (r + 1) + ', race effort'));
       blocks.push(stepFromTask(stationTask(hx, i, frac)));
     }
     blocks.push(C.hr('Cool down', 300, [1, 1], 'cool'));
@@ -308,7 +309,7 @@
     const frac = pct / 100, sfrac = share(hx) * frac;
     const blocks = [C.hr('Warm up', 600, [1, 2], 'warm')];
     for (let i = 0; i < 8; i++) {
-      blocks.push(runStep(hx, frac, [3, 4], 'Run ' + (i + 1)));
+      blocks.push(runStep(hx, frac, C.RACE_ZONE.slice(), 'Run ' + (i + 1)));
       blocks.push(stepFromTask(stationTask(hx, i, sfrac)));
     }
     blocks.push(C.hr('Cool down', 300, [1, 1], 'cool'));
@@ -533,27 +534,87 @@
   /* Fresh solo tests get race penalties: runs slow ~13% vs a 5k (~30% vs a 1k
      all-out) once stations are in the legs; a fresh station test is ~10% slower
      inside the race, and Doubles teams cover a station in ~62% of one athlete's time. */
-  function estimate(hx) {
-    hx = normalize(hx);
-    const b = latestBench(hx);
-    let runKm = null, runSrc = '';
-    if (b['5k']) { runKm = b['5k'].sec / 5 * (isDoubles(hx) ? 1.12 : 1.15); runSrc = '5 km'; }
-    else if (b['1k']) { runKm = b['1k'].sec * (isDoubles(hx) ? 1.27 : 1.3); runSrc = '1 km'; }
+  /* Your part of each station in a solo simulation, as a share of the race split. */
+  function simScale(r, hx) { return r.kind === 'race' ? 1 : (r.pct || 100) / 100 * (isDoubles(hx) ? share(hx) / DOUBLES_WORK : 1); }
+  /* Stations done as a timed home swap: the clock says nothing about race speed there. */
+  function swapsOf(r, hx) {
+    if (r.kind === 'race') return [];
+    return Array.isArray(r.swaps) ? r.swaps : STATIONS.map((_, i) => i).filter(i => !stationTask(hx, i, 1).real);
+  }
+  /* Finish estimate from the best evidence there is. Running: a recent race or full
+     simulation, a 5 km test, a shorter simulation, a 1 km test, then easy-run heart
+     rates (ctx.est5k). Stations: race or simulation splits, then tests, then the model. */
+  function estimate(hx, ctx) {
+    hx = normalize(hx); ctx = ctx || {};
+    const today = ctx.today || null, dbl = isDoubles(hx), b = latestBench(hx), age = d => (today ? C.daysBetween(d, today) : 0);
+    const recent = hx.results.filter(r => age(r.date) >= 0 && age(r.date) <= 90 && (r.kind === 'race' || (r.pct || 100) >= 50)).sort((x, y) => (x.date < y.date ? 1 : -1));
+    const full = recent.find(r => r.kind === 'race' || (r.pct || 100) === 100), part = recent.find(r => r !== full);
+    const runOf = r => { // one race kilometer without the Roxzone; shorter simulations flatter you a little
+      const k = r.kind === 'race' ? 1 : (r.pct || 100) / 100, rox = r.roxIncluded ? sum(plan(hx).rox) * k : 0;
+      return (sum(r.runs) - rox) / 8 / k * (k <= 0.5 ? 1.03 : k < 1 ? 1.015 : 1);
+    };
+    let runKm = null, runSrc = '', src = '', margin = 0.05;
+    const use = (sec, key, label, m) => { runKm = sec; src = key; runSrc = label; margin = m; };
+    const fiveK = dbl ? 1.12 : 1.15, oneK = dbl ? 1.27 : 1.3;
+    if (full) use(runOf(full), 'result', full.kind === 'race' ? 'last race' : 'last full simulation', 0.025);
+    else if (b['5k'] && age(b['5k'].date) <= 90) use(b['5k'].sec / 5 * fiveK, '5k', '5 km', 0.04);
+    else if (part) use(runOf(part), 'result', 'last ' + part.pct + '% simulation', 0.04);
+    else if (b['1k'] && age(b['1k'].date) <= 90) use(b['1k'].sec * oneK, '1k', '1 km', 0.06);
+    else if (ctx.est5k) use(ctx.est5k.sec / 5 * fiveK, 'runs', 'easy runs', 0.08);
+    else if (b['5k']) use(b['5k'].sec / 5 * fiveK, '5k', '5 km', 0.08);
+    else if (b['1k']) use(b['1k'].sec * oneK, '1k', '1 km', 0.08);
     if (!runKm) return null;
     const sh = shares(hx);
     let total = runKm * 8 / sh.run; // first guess from running alone
-    const p = modelPlan(total, hx);
-    const used = [];
-    const st = p.st.slice();
-    BENCH.forEach(x => {
-      if (x.station == null || !b[x.key]) return;
-      st[x.station] = Math.round(b[x.key].sec * 1.1 * (isDoubles(hx) ? 0.62 : 1));
-      used.push(x.label);
+    const st = modelPlan(total, hx).st.slice(), used = [], fromSims = [];
+    STATIONS.forEach((x, i) => {
+      const r = recent.find(q => age(q.date) <= 75 && !swapsOf(q, hx).includes(i)), t = BENCH.find(q => q.station === i), bm = t && b[t.key];
+      if (r && (!bm || r.date >= bm.date)) { st[i] = Math.round(r.st[i] / simScale(r, hx)); fromSims.push(x.name); }
+      else if (bm) { st[i] = Math.round(bm.sec * 1.1 * (dbl ? 0.62 : 1)); used.push(t.label); }
     });
-    const runs = FADE.map(f => Math.round(runKm * f));
-    const runTot = sum(runs), rox = total * sh.rox;
-    total = runTot + sum(st) + rox;
-    return { total: Math.round(total), runKm: Math.round(runKm), runSrc, stations: st, rox: Math.round(rox), used };
+    const runs = FADE.map(f => Math.round(runKm * f)), rox = total * sh.rox;
+    total = sum(runs) + sum(st) + rox;
+    if (used.length + fromSims.length >= 4) margin = Math.max(0.02, margin - 0.01);
+    return { total: Math.round(total), lo: Math.round(total * (1 - margin)), hi: Math.round(total * (1 + margin)), margin, runKm: Math.round(runKm), runSrc, src, stations: st, rox: Math.round(rox), used, fromSims };
+  }
+
+  /* ---------- Doubles: who does what ----------
+     Each station alternates {me} and {them} units from `first` until it's done. */
+  const PAIR_AMOUNTS = { ski: [100, 200, 250, 300, 400, 500, 1000], push: [12.5, 25, 50], pull: [12.5, 25, 50], bbj: [10, 20, 30, 40, 80], row: [100, 200, 250, 300, 400, 500, 1000], farm: [25, 50, 100, 200], lunge: [10, 12.5, 20, 25, 50, 100], wb: [5, 8, 10, 12, 15, 20, 25, 30, 50, 100] };
+  const PAIR_DEFAULT = { ski: 250, push: 12.5, pull: 12.5, bbj: 20, row: 250, farm: 100, lunge: 25, wb: 15 };
+  function pairPlan(hx) {
+    const p = (hx && hx.pair) || {}, out = {};
+    STATIONS.forEach((s, i) => {
+      const c = p[s.key] || {}, ok = v => PAIR_AMOUNTS[s.key].includes(Number(v)), d = PAIR_DEFAULT[s.key];
+      out[s.key] = { first: c.first === 'me' || c.first === 'them' ? c.first : i % 2 ? 'them' : 'me', me: ok(c.me) ? Number(c.me) : d, them: ok(c.them) ? Number(c.them) : d };
+    });
+    return out;
+  }
+  function pairSeq(i, cfg) {
+    const total = STATIONS[i].amount, seq = [];
+    let left = total, who = cfg.first;
+    while (left > 1e-6 && seq.length < 60) { const n = Math.min(left, cfg[who]); seq.push([who, +n.toFixed(1)]); left -= n; who = who === 'me' ? 'them' : 'me'; }
+    const mine = sum(seq.filter(x => x[0] === 'me').map(x => x[1]));
+    return { seq, mine, theirs: total - mine, pct: Math.round(mine / total * 100), swaps: seq.length - 1 };
+  }
+  /* A race plan small enough for a link. The reader checks every field, since a link can come from anyone. */
+  function packShare(hx) {
+    hx = normalize(hx);
+    return { v: 1, from: String(hx.me || '').slice(0, 30), event: String(hx.event || '').slice(0, 40), date: hx.date, division: hx.division, goal: hx.goal, custom: hx.custom || null, pair: isDoubles(hx) ? pairPlan(hx) : null };
+  }
+  function readShare(o) {
+    if (!o || typeof o !== 'object' || o.v !== 1 || !/^20\d\d-\d\d-\d\d$/.test(o.date || '') || !DIVS[o.division]) return null;
+    const goal = Number(o.goal), txt = (v, n) => (typeof v === 'string' ? v.replace(/[<>]/g, '').trim().slice(0, n) : '');
+    if (!(goal >= 1800 && goal <= 14400)) return null;
+    const secs = (a, lo, hi) => Array.isArray(a) && a.length === 8 && a.every(x => Number.isFinite(x) && x >= lo && x <= hi);
+    const c = o.custom && secs(o.custom.runs, 60, 1800) && secs(o.custom.st, 5, 3600) && secs(o.custom.rox, 0, 900) ? { runs: o.custom.runs.map(Math.round), st: o.custom.st.map(Math.round), rox: o.custom.rox.map(Math.round) } : null;
+    let pair = null;
+    if (o.pair && typeof o.pair === 'object') { // their "me" is your "them"
+      pair = {}; const flip = { me: 'them', them: 'me' };
+      STATIONS.forEach(s => { const x = o.pair[s.key]; if (x && typeof x === 'object') pair[s.key] = { first: flip[x.first], me: Number(x.them), them: Number(x.me) }; });
+      pair = pairPlan({ pair });
+    }
+    return { partner: txt(o.from, 30), event: txt(o.event, 40), date: o.date, division: o.division, goal, custom: c, pair };
   }
 
   /* ---------- weeks for the overview timeline ---------- */
@@ -592,7 +653,8 @@
     STATIONS, DIVS, EQUIP, BENCH, PHASES, SIM_WEEKS, DEFAULT_HX, vol,
     normalize, div, isDoubles, share, modelPlan, plan, planTotal, fitToGoal, segments, phaseOf, weeksPlan,
     stationTask, buildStations, buildCompromised, buildSim, buildRace, build, raceDay, TEMPLATE_WEEK,
-    parseClock, lapsToSplits, intervalsToLaps, resultTotal, compare, fullEquivalent, latestBench, estimate,
+    parseClock, lapsToSplits, intervalsToLaps, resultTotal, compare, fullEquivalent, latestBench, estimate, simScale, swapsOf,
+    PAIR_AMOUNTS, pairPlan, pairSeq, packShare, readShare,
   };
   if (typeof module !== 'undefined') module.exports = PaceHyrox; else window.PaceHyrox = PaceHyrox;
 })();

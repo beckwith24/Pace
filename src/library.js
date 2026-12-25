@@ -34,6 +34,9 @@
     ['Strides have no heart rate target: it can\'t rise in 20 seconds. Run tall and quick, not all-out.']);
   add('run', 'run-walkrun', 'Run-walk 8 × 4 min', 'Easy', 'Beginner-friendly: 3 minutes running, 1 minute walking.',
     [W('Brisk walk', 5, [1, 1], 'warm'), R(8, 'Run-walk', [work(W('Run', 3, [2, 2])), rec(W('Walk', 1, [1, 1]))]), W('Walk', 5, [1, 1], 'cool')]);
+  add('run', 'run-lthr', 'Threshold test (30 min)', 'Hard', 'A 30-minute time trial that sets your heart rate zones. Do it rested, on a flat route.',
+    [W('Warm up, a few quick strides at the end', 12, [1, 2], 'warm'), Object.assign(C.hr('Hard and steady', m(30), null), { kind: 'work' }), W('Cool down', 8, [1, 1], 'cool')],
+    ['Run it like a race: the hardest pace you can hold for the full 30 minutes. Start a little easier than feels right.', 'Run alone, wear a snug strap if you have one, and don\'t pause. Afterwards Pace reads the result and offers new zones.', 'If you\'re new to hard running or have a heart condition, check with your doctor first.']);
   add('run', 'run-progression', 'Progression run', 'Moderate', 'Start easy, finish strong. Great pacing practice.',
     [W('Easy', 20, [2, 2]), W('Steady', 10, [3, 3], 'work'), W('Strong finish', 5, [4, 4], 'work'), W('Cool down', 5, [1, 1], 'cool')]);
   add('run', 'run-fartlek', 'Fartlek 10 × 1 min', 'Moderate', 'Playful surges. Fast on, float off.',

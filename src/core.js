@@ -46,7 +46,9 @@ const SESSION_TYPES = {
 };
 const TYPE_GROUPS = ['Run', 'Treadmill', 'Ride', 'Zwift', 'Hike', 'Strength', 'Rest'];
 // Extension points (HYROX registers here): build(type, date, settings) and raceDay(session, date, settings).
-const HOOKS = { build: null, raceDay: null, week: null };
+/* Set by the app after a sync: Intervals.icu's max heart rate for running, and your zones here. */
+const CFG = { icuMax: 0, hr: null };
+const HOOKS = { build: null, raceDay: null, week: null, health: null };
 
 const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -168,10 +170,32 @@ function dateRange(from, to) { const out = []; for (let d = from; d <= to; d = a
 /* ---------- zones ---------- */
 function estMaxHr(age) { return Math.round(220 - (Number(age) || 36)); }
 function maxHrFor(settings) { return Number(settings.maxHr) > 0 ? Number(settings.maxHr) : estMaxHr(settings.age); }
-function zoneTops(maxHr) { return Z_PCT.map(p => Math.round(maxHr * p)); }
-function zoneRanges(maxHr) {
-  const tops = zoneTops(maxHr);
-  return tops.map((top, i) => ({ zone: i + 1, lo: i === 0 ? Math.round(maxHr * 0.5) : tops[i - 1], hi: top }));
+/* Zones by one of three methods, as {max, rest, lthr, method, tops}:
+   max  = 60/70/80/90% of max heart rate (Garmin's default; low for runners)
+   hrr  = the same steps between resting and max heart rate
+   lthr = 85/90/95/100% of threshold heart rate from a 30-minute test
+   Falls back to `max` when the numbers a method needs are missing. */
+const LTHR_PCT = [0.85, 0.9, 0.95, 1];
+function hrProfile(settings) {
+  const max = maxHrFor(settings), rest = Number(settings.restHr) || 0, lthr = Number(settings.lthr) || 0;
+  let method = settings.zoneMethod || 'max';
+  if (method === 'hrr' && !(rest >= 30 && rest <= max - 70)) method = 'max';
+  if (method === 'lthr' && !(lthr >= 110 && lthr <= max - 4)) method = 'max';
+  const tops = method === 'hrr' ? Z_PCT.map(p => Math.round(rest + p * (max - rest)))
+    : method === 'lthr' ? LTHR_PCT.map(p => Math.round(lthr * p)).concat([max]) : Z_PCT.map(p => Math.round(max * p));
+  return { max, rest, lthr, method, tops };
+}
+/* These take a profile, or a plain max heart rate. */
+function zoneTops(hr) { return hr && hr.tops ? hr.tops : Z_PCT.map(p => Math.round(hr * p)); }
+function zoneRanges(hr) {
+  const tops = zoneTops(hr);
+  return tops.map((top, i) => ({ zone: i + 1, lo: i === 0 ? Math.round(tops[4] * 0.5) : tops[i - 1], hi: top }));
+}
+/* Race effort: upper half of Zone 3 through Zone 4. */
+const RACE_ZONE = [3.5, 4];
+function zoneBounds(z, hr) {
+  const r = zoneRanges(hr), a = r[Math.floor(z[0]) - 1], b = r[z[1] - 1];
+  return [z[0] % 1 ? Math.round(a.lo + (a.hi - a.lo) * (z[0] % 1)) : a.lo, b.hi];
 }
 
 /* ---------- formatting ---------- */
@@ -190,11 +214,10 @@ function icuDur(sec) {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.round(sec % 60);
   return (h ? h + 'h' : '') + (m ? m + 'm' : '') + (s ? s + 's' : '') || '0s';
 }
-function zoneLabel(z) { if (!z) return ''; return z[0] === z[1] ? 'Zone ' + z[0] : 'Zone ' + z[0] + '–' + z[1]; }
-function zoneBpm(z, maxHr) {
+function zoneLabel(z) { if (!z) return ''; if (z[0] % 1) return 'Race effort'; return z[0] === z[1] ? 'Zone ' + z[0] : 'Zone ' + z[0] + '–' + z[1]; }
+function zoneBpm(z, hr) {
   if (!z) return '';
-  const r = zoneRanges(maxHr);
-  const lo = r[z[0] - 1].lo, hi = r[z[1] - 1].hi;
+  const [lo, hi] = zoneBounds(z, hr);
   return z[0] === 1 ? 'under ' + hi + ' bpm' : lo + '–' + hi + ' bpm';
 }
 function pwLabel(st) {
@@ -690,6 +713,13 @@ function isDone(session, actMap, gymDates) {
   return types.some(t => (SPORT_MATCH[session.sport] || []).includes(t));
 }
 /* ---------- the plan ---------- */
+/* Illness and tiredness first, then this morning's readiness (only a very low score matters on an already easy day). */
+function finishDay(s, date, today, ctx, settings) {
+  if (HOOKS.health) s = HOOKS.health(s, date, today, settings);
+  const r = ctx.readiness;
+  if (date === today && !s.race && !(s.health && r && r.band !== 'rest')) s = adapt(s, r, settings);
+  return s;
+}
 function planDays(settings, from, n, ctx) {
   ctx = ctx || {};
   const today = ctx.today || from;
@@ -707,7 +737,7 @@ function planDays(settings, from, n, ctx) {
       s = buildSession(ov.type, ov.from, settings, { state: loadState(settings, ov.from, lctx) });
       s.date = date; s.moved = true; s.from = ov.from; s.held = state.held; s.week = state.wi;
       if (HOOKS.raceDay) s = HOOKS.raceDay(s, date, settings);
-      if (date === today && !s.race) s = adapt(s, ctx.readiness, settings);
+      s = finishDay(s, date, today, ctx, settings);
       s.notes = (s.notes || []).concat(['Moved from ' + niceDay(ov.from) + '.']);
     } else if (ov) {
       s = Object.assign(clone(ov), { date, week: state.wi, held: false, adjusted: false, edited: true });
@@ -717,11 +747,12 @@ function planDays(settings, from, n, ctx) {
       s.notes = (s.notes || []).filter(n => n.indexOf('You edited') !== 0 && n.indexOf('You changed') !== 0);
       if (s.movedTo) s.notes = ['Moved to ' + niceDay(s.movedTo) + '.'];
       else s.notes.unshift(s.sport ? 'You changed this workout, so readiness changes leave it alone.' : 'You made this a rest day.');
+      if (HOOKS.health) s = HOOKS.health(s, date, today, settings);
     } else {
       s = buildSession(sched[DAY_KEYS[dayIndex(date)]], date, settings, { state });
       s.held = state.held;
       if (HOOKS.raceDay) s = HOOKS.raceDay(s, date, settings);
-      if (date === today && !s.race) s = adapt(s, ctx.readiness, settings);
+      s = finishDay(s, date, today, ctx, settings);
     }
     s.done = isDone(s, actMap, ctx.gymDates);
     s.status = s.type === 'rest' || !s.sport ? 'rest' : s.done ? 'done' : date < today ? (ctx.activities ? 'missed' : 'past') : date === today ? 'today' : 'upcoming';
@@ -746,6 +777,8 @@ function planNotes(days) {
     else if (w.status === 'rebuild') notes.push({ tone: 'info', text: 'Building back to the full plan, about 10% a week.' });
     else if (w.grew && !w.deload && !w.note) notes.push({ tone: 'good', text: 'Endurance time grows about 8% this week, under the 10% cap.' });
   }
+  const eased = days.filter(d => d.health);
+  if (eased.length) notes.unshift({ tone: 'warn', text: eased.some(d => d.health === 'sick') ? 'Training is paused while you\'re sick. It comes back gradually once you mark yourself better.' : eased.some(d => d.health === 'ramp') ? 'Easing back in after being sick, so ' + eased.length + ' day' + (eased.length > 1 ? 's are' : ' is') + ' lighter.' : eased.length + ' lighter day' + (eased.length > 1 ? 's' : '') + ' so you can recover.' });
   const missed = days.filter(d => d.status === 'missed');
   if (missed.length) notes.push({ tone: 'info', text: missed.length + ' missed session' + (missed.length > 1 ? 's' : '') + ' this week. Open one to move it to another day, or let it go.' });
   return notes;
@@ -786,6 +819,12 @@ function icuTarget(s) {
     if (s.rpm) t += ' ' + (Array.isArray(s.rpm) ? s.rpm[0] + '-' + s.rpm[1] : s.rpm) + 'rpm';
     return t;
   }
+  if (s.zone && s.zone[0] % 1) {
+    // Narrower than whole zones, so it goes out as a share of the max heart rate Intervals.icu has on file.
+    if (!(CFG.icuMax > 0) || !CFG.hr) return 'Z' + Math.floor(s.zone[0]) + '-Z' + s.zone[1] + ' HR';
+    const [lo, hi] = zoneBounds(s.zone, CFG.hr).map(b => Math.round(b / CFG.icuMax * 100));
+    return lo + '-' + Math.min(100, hi) + '% HR';
+  }
   if (s.zone) return s.zone[0] === s.zone[1] ? 'Z' + s.zone[0] + ' HR' : 'Z' + s.zone[0] + '-Z' + s.zone[1] + ' HR';
   return '';
 }
@@ -822,7 +861,7 @@ function toEvent(session) {
 const PaceCore = {
   Z_COLORS, Z_NAMES, Z_USES, PZ_NAMES, PZ_RANGES, SPORT_CATS, SESSION_TYPES, TYPE_GROUPS, DAY_KEYS, DAY_SHORT, DEFAULT_SCHEDULE, LIFTS, BUNDLED_EX,
   ymd, parseYmd, addDays, daysBetween, mondayOf, dayIndex, dateRange,
-  estMaxHr, maxHrFor, zoneTops, zoneRanges, pzLevel, fmtDur, fmtMin, fmtClock, fmtHours, icuDur, zoneLabel, zoneBpm, pwLabel, pwWatts, rpmLabel, targetLabel,
+  CFG, RACE_ZONE, estMaxHr, maxHrFor, hrProfile, zoneBounds, zoneTops, zoneRanges, pzLevel, fmtDur, fmtMin, fmtClock, fmtHours, icuDur, zoneLabel, zoneBpm, pwLabel, pwWatts, rpmLabel, targetLabel,
   exImage, catOf, kindOf, stepLevel, totalSec, flatSteps, eachStep, intensitySplit, zoneTime, usesPower, isHard, summarize, liftLabel, liftBlocks, safeLabel, clone,
   weekInfo, planWeek, targetFactor, volumeFactor, loadState, niceDay, buildSession, restSession, readiness, readinessSeries, rolling, mean, adapt, easyVersion, toIndoor, toOutdoor,
   activitiesByDate, isDone, planDays, planNotes, weeklyVolume, icuText, toEvent, externalId, hr, pw, HOOKS,

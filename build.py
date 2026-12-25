@@ -29,11 +29,14 @@ def main() -> None:
     html = html.replace("__ICON__", icon_data_url())
     html = html.replace("/*__CORE__*/", (ROOT / "src/core.js").read_text())
     html = html.replace("/*__HYROX__*/", (ROOT / "src/hyrox.js").read_text())
+    html = html.replace("/*__INSIGHT__*/", (ROOT / "src/insight.js").read_text())
+    html = html.replace("/*__HEALTH__*/", (ROOT / "src/health.js").read_text())
     html = html.replace("/*__GYMCORE__*/", (ROOT / "src/gymcore.js").read_text())
     html = html.replace("/*__LIBRARY__*/", (ROOT / "src/library.js").read_text())
     html = html.replace("/*__CHARTS__*/", (ROOT / "src/charts.js").read_text())
     app = (ROOT / "src/app.js").read_text().replace("/*__RACE__*/", (ROOT / "src/race.js").read_text())
-    app = app.replace("/*__GYM__*/", (ROOT / "src/gym.js").read_text())
+    for part in ("gym", "learn", "care", "timer"):
+        app = app.replace(f"/*__{part.upper()}__*/", (ROOT / f"src/{part}.js").read_text())
     html = html.replace("/*__APP__*/", app)
     out = ROOT / "index.html"
     out.write_text(html)

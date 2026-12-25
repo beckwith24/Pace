@@ -393,6 +393,51 @@ body.gym-on nav{display:none}
 .hold{text-align:center;color:var(--lime)}
 .live-gym{outline:1px solid #3A4A1C}
 
+/* reviews, zones */
+.review{gap:4px;border-left:4px solid var(--line)}
+.review.r-good{border-left-color:var(--good)} .review.r-mid{border-left-color:var(--amber)} .review.r-low{border-left-color:var(--red)}
+.rv-score{font-family:var(--display);font-size:28px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.rv-good{color:var(--good)} .rv-mid{color:var(--amber)} .rv-low{color:var(--red)}
+.metrics.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.metrics.three>div{display:flex;flex-direction:column}
+.week-rv .metrics b{font-size:17px}
+.zopt{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:var(--card);border:1px solid transparent;border-radius:14px;padding:12px 14px;min-height:64px;color:var(--text)}
+.zopt.on{border-color:var(--lime);background:#1D2414}
+.zopt:disabled{opacity:.55}
+.zopt .grow{display:flex;flex-direction:column;gap:2px}
+.zopt-v{display:flex;flex-direction:column;align-items:flex-end;flex-shrink:0}
+.zopt-v b{font-family:var(--display);font-size:24px;line-height:1}
+/* sick, worn out, missed */
+.health{gap:6px;border:1px solid #5A3B1C;background:#251B12}
+.health.sick{border-color:#6B2F33;background:#27161A}
+.health.ramp{border-color:#3A4A1C;background:#1B2114}
+.quiet-btn{min-height:44px;font-size:14px;font-weight:600;color:var(--muted);background:none;border:1px solid var(--line)}
+.since{display:flex;flex-direction:column;gap:6px;margin:12px 0}
+.makeup{gap:8px}
+.fit{display:flex;align-items:center;gap:10px;background:var(--card2);border-radius:12px;padding:8px 10px}
+.fit .grow{display:flex;flex-direction:column}
+.fit .mini.wide{min-height:44px;color:var(--lime)}
+/* race timer */
+.tm-card{border-top:6px solid var(--c);gap:8px;text-align:center;align-items:stretch}
+.tm-name{font-family:var(--display);font-size:38px;font-weight:700;line-height:1}
+.tm-clock{font-family:var(--display);font-size:104px;font-weight:700;line-height:.95;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.tm-track{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
+.tm-track i{display:block;height:100%;background:var(--c)}
+.tm-delta{text-align:center;font-family:var(--display);font-size:40px;font-weight:700;line-height:1;padding:6px 0;font-variant-numeric:tabular-nums}
+.tm-delta.up{color:var(--good)} .tm-delta.down{color:var(--amber)}
+.tm-done{min-height:132px;font-size:24px;line-height:1.15;border-radius:22px;touch-action:manipulation}
+.tbl td.wrap{white-space:normal}
+.tbl tr.swap td{color:var(--muted)}
+/* doubles planner */
+.pair{border-top:1px solid var(--hair);padding:10px 0 2px}
+.pair-row{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;background:none;border:0;color:var(--text);text-align:left;padding:0}
+.pair-row .grow{display:flex;flex-direction:column}
+.pair-pct{font-variant-numeric:tabular-nums;font-weight:700}
+.pair-bar{display:flex;gap:2px;height:8px;margin-top:6px}
+.pair-bar i{border-radius:2px}
+.pair-edit{display:flex;flex-direction:column;gap:10px;padding:12px 0 8px}
+.rc-name small{display:block;font-weight:500;font-size:12px;color:#5A6472}
+
 /* nav + toast */
 nav{position:fixed;left:0;right:0;bottom:0;background:rgba(11,14,19,.96);border-top:1px solid var(--hair);padding:6px 4px calc(env(safe-area-inset-bottom) + 4px);display:grid;grid-template-columns:repeat(6,minmax(0,1fr));-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);z-index:10}
 nav button{height:54px;border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:10.5px;font-weight:600;padding:0}
@@ -420,6 +465,8 @@ nav>*{max-width:110px;width:100%;justify-self:center}
 /*__CORE__*/
 /*__HYROX__*/
 /*__GYMCORE__*/
+/*__INSIGHT__*/
+/*__HEALTH__*/
 /*__LIBRARY__*/
 /*__CHARTS__*/
 </script>

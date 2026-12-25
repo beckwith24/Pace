@@ -7,6 +7,7 @@ the Today strip, a simulation day and the editor on a HYROX day.
 import functools
 import http.server
 import json
+import re
 import pathlib
 import threading
 
@@ -210,7 +211,7 @@ with sync_playwright() as p:
         problems.append("auto-send did not send the week")
     elif not any("Press lap" in d for d in descs):
         problems.append("no Press lap step in the sent week: " + str([d[:60] for d in descs]))
-    elif not any("km Z3-Z4 HR" in d for d in descs):
+    elif not any(re.search(r"km \d+-\d+% HR", d) for d in descs):
         problems.append("no distance run step in the sent week")
     print("sent", len(descs), "events; compromised run text:\n" + next((d for d in descs if "Press lap" in d), ""))
     page.click("nav [data-view=race]"); page.wait_for_timeout(200)

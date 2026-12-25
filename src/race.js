@@ -61,7 +61,7 @@
     o += '<section class="card"><label class="field"><span>Event</span><input type="text" placeholder="e.g. HYROX Chicago" value="' + esc(h.event) + '" data-hx="event" maxlength="40"></label>' +
       '<div class="grid2"><label class="field"><span>Race date</span><input type="date" value="' + esc(h.date) + '" min="' + today() + '" data-hx="date"></label>' +
       '<label class="field"><span>Division</span><select data-hx="division">' + divOpts + '</select></label></div>' +
-      (HX.isDoubles(h) ? '<label class="field"><span>Partner</span><input type="text" placeholder="Name (optional)" value="' + esc(h.partner) + '" data-hx="partner" maxlength="30"></label>' : '') +
+      (HX.isDoubles(h) ? '<div class="grid2"><label class="field"><span>Your name</span><input type="text" placeholder="For sharing" value="' + esc(h.me) + '" data-hx="me" maxlength="30"></label><label class="field"><span>Partner</span><input type="text" placeholder="Name (optional)" value="' + esc(h.partner) + '" data-hx="partner" maxlength="30"></label></div>' : '') +
       '<label class="field"><span>' + (HX.isDoubles(h) ? 'Team goal time' : 'Goal time') + ' <small class="muted">(h:mm:ss)</small></span><input type="text" inputmode="numeric" value="' + clock(h.goal) + '" data-hx="goal"></label>' +
       '<div class="tiny">Typical ' + esc(HX.div(h).label) + ' finish is around ' + clock(HX.div(h).goal) + '. You can change this any time on the Race plan.</div></section>';
     o += '<section class="card"><span class="eyebrow">WHAT YOU CAN TRAIN WITH</span>' + HX.EQUIP.map(e => '<label class="toggle"><span><b>' + esc(e.label) + '</b></span><input type="checkbox" data-hx-eq="' + e.key + '"' + (h.equip[e.key] ? ' checked' : '') + '></label>').join('') +
@@ -70,6 +70,7 @@
     if (!editing) {
       o += '<section class="card"><label class="toggle"><span><b>Switch to the HYROX training week</b><span class="muted small">Mon stations & strength · Tue run intervals · Wed ' + (h.equip.bike ? 'Zwift endurance' : 'easy run') + ' · Thu compromised run · Fri rest · Sat long run or simulation · Sun easy run. Change any day later.</span></span><input type="checkbox" data-race-tpl="1"' + (UI.race.tpl !== false ? ' checked' : '') + '></label></section>';
       o += '<button class="btn primary" data-action="race-start">Start my HYROX plan</button>';
+      o += '<details class="card flat"><summary>Got a link from your partner?</summary><label class="field"><span>Paste it here</span><input type="text" data-paste="1" autocomplete="off" placeholder="https://…#race=…"></label><button class="btn" data-action="paste-plan">Load their race plan</button></details>';
     } else {
       if (!scheduleIsHyrox()) o += '<button class="btn" data-action="race-template">Switch to the HYROX training week</button>';
       o += '<button class="btn primary" data-action="race-setup-close">Done</button><button class="btn ghost" data-action="race-off">Turn off HYROX mode</button>';
@@ -98,16 +99,17 @@
       '<div class="rh-goal"><span class="ml">' + (HX.isDoubles(h) ? 'Team goal' : 'Goal') + '</span><b>' + clock(goal) + '</b>' + (h.partner ? '<span class="ms">with ' + esc(h.partner) + '</span>' : '') + '</div></div>' +
       '<div class="rh-phase"><span class="phase-pill" style="background:' + (PHASE_COLORS[ph.key] || '#2A303A') + '">' + esc(ph.phase) + '</span><span class="small muted">' + esc(about) + '</span></div>' + timeline(h) + '</section>';
     if (!scheduleIsHyrox()) o += '<section class="card warn-card"><b>No HYROX sessions in your week yet</b><span class="muted small">Your weekly schedule has no stations, compromised runs or simulations, so race-specific work won\'t show up.</span><button class="btn" data-action="race-template">Switch to the HYROX training week</button></section>';
-    const est = HX.estimate(h);
+    const est = HX.estimate(h, estCtx());
     if (est) {
       const gap = est.total - goal, runT = est.runKm * 8, stT = est.stations.reduce((a, b) => a + b, 0);
-      o += '<section class="card dimmable"><span class="eyebrow">ESTIMATED FINISH TODAY</span><div class="row-between"><span class="big">' + clock(est.total) + '</span><span class="delta ' + (gap <= 0 ? 'up' : 'down') + '">' + (gap <= 0 ? '▲ ' + clock(-gap) + ' faster than goal' : '▼ ' + clock(gap) + ' slower than goal') + '</span></div>' +
+      o += '<section class="card dimmable"><span class="eyebrow">ESTIMATED FINISH TODAY</span><div class="row-between"><span class="big">' + clock(est.total) + '</span><span class="delta ' + (gap <= 60 ? 'up' : 'down') + '">' + (Math.abs(gap) <= 60 ? 'Right on goal' : gap < 0 ? '▲ ' + clock(-gap) + ' faster than goal' : '▼ ' + clock(gap) + ' slower than goal') + '</span></div>' +
         '<div class="split" role="img" aria-label="Estimated time by part"><div style="flex:' + runT + ';background:' + SEG_COLORS.run + '"></div><div style="flex:' + stT + ';background:' + SEG_COLORS.station + '"></div><div style="flex:' + est.rox + ';background:' + SEG_COLORS.rox + '"></div></div>' +
         '<div class="lg"><span><i class="sq" style="background:' + SEG_COLORS.run + '"></i>Runs ' + clock(runT) + ' (' + clock(est.runKm) + '/km)</span><span><i class="sq" style="background:' + SEG_COLORS.station + '"></i>Stations ' + clock(stT) + '</span><span><i class="sq" style="background:' + SEG_COLORS.rox + '"></i>Roxzone ' + clock(est.rox) + '</span></div>' +
-        '<details><summary>How this is estimated</summary><p class="small muted">From your ' + esc(est.runSrc) + ' time: race kilometers run about ' + (est.runSrc === '5 km' ? (HX.isDoubles(h) ? '12' : '15') + '% slower than 5 km pace' : (HX.isDoubles(h) ? '27' : '30') + '% slower than an all-out kilometer') + ' once stations are in your legs. ' +
-        (est.used.length ? 'Stations you tested (' + esc(est.used.join(', ')) + ') get 10% added for race fatigue' + (HX.isDoubles(h) ? ' and ×0.62 for sharing with your partner' : '') + '; the rest come from the split model.' : 'Station times come from the split model; log station tests to make this personal.') + ' Treat it as a guide, not a promise.</p></details></section>';
+        '<div class="small muted">Likely between ' + clock(est.lo) + ' and ' + clock(est.hi) + '. Running from your ' + esc(est.runSrc) + (est.fromSims.length ? ', ' + est.fromSims.length + ' stations from real splits' : '') + '.</div>' +
+        '<details><summary>How this is estimated</summary><p class="small muted">' + ({ result: 'Running pace comes from your ' + est.runSrc + '.', '5k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '12' : '15') + '% slower than 5 km pace once stations are in your legs.', '1k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '27' : '30') + '% slower than an all-out kilometer.', runs: 'Pace guesses your 5 km speed from heart rate on recent easy runs, so this is rough. A 5 km test or a simulation makes it much better.' }[est.src]) + ' ' +
+        (est.fromSims.length ? 'From simulations or races: ' + esc(est.fromSims.join(', ')) + '. ' : '') + (est.used.length ? 'From tests: ' + esc(est.used.join(', ')) + ', with 10% added for race fatigue' + (HX.isDoubles(h) ? ' and shared with your partner' : '') + '. ' : '') + 'Everything else comes from typical splits. Home swaps never count as station times.</p></details>' + estChart(h) + '</section>';
     } else {
-      o += '<section class="card note-card">' + ICON.info + '<span>Log a recent 5 km time (or an all-out 1 km) under Stations → Benchmarks and Pace will estimate your finish and compare it to your goal.</span></section>';
+      o += '<section class="card note-card">' + ICON.info + '<span>After three easy runs with heart rate, Pace estimates your finish here. For a sharper number sooner, log a 5 km time under Stations.</span></section>';
     }
     const keys = keySessions(h).slice(0, 6);
     if (keys.length) {
@@ -119,6 +121,12 @@
       o += '<span class="eyebrow">LATEST RESULT</span><button class="li" data-action="res-open" data-id="' + esc(res.id) + '"><span class="li-icon k-hyrox">' + ICON.chart + '</span><span class="li-main"><span class="li-name">' + esc(res.name) + '</span><span class="muted small">' + esc(fmtDate(res.date) + ' · ' + clock(tot) + ' · ' + signed(tot - ptot) + ' vs plan') + '</span></span>' + ICON.chev + '</button>';
     }
     return o;
+  }
+
+  function estChart(h) {
+    const log = h.estLog.filter(x => x && x.sec > 0);
+    if (log.length < 2) return '';
+    return CH.line({ labels: log.map(x => CH.shortDate(x.date)), series: [{ name: 'Estimate', color: C1, values: log.map(x => x.sec) }, { name: 'Goal', color: '#9AA4B2', values: log.map(() => h.goal) }], fmt: clock, tick: clock, aria: 'Finish estimate over time against the goal' });
   }
 
   /* ----- race plan ----- */
@@ -151,7 +159,7 @@
   function viewRaceCard(h) {
     const p = HX.plan(h), segs = HX.segments(p, h.roxLaps);
     return '<div class="card-view">' + header('Race card', (h.event || 'HYROX') + ' · goal ' + clock(HX.planTotal(p)), { back: 'race-card-close', small: true, noChip: true }) +
-      '<div class="rcard">' + segs.map(s => '<div class="rc-row rc-' + s.type + '"><span class="rc-name">' + esc(s.type === 'station' ? HX.STATIONS[s.i].short : s.label) + '</span><span class="rc-t">' + clock(s.sec) + '</span><span class="rc-by">' + clock(s.by) + '</span></div>').join('') + '</div>' +
+      '<div class="rcard">' + segs.map(s => '<div class="rc-row rc-' + s.type + '"><span class="rc-name">' + esc(s.type === 'station' ? HX.STATIONS[s.i].short : s.label) + (s.type === 'station' && HX.isDoubles(h) ? '<small>' + esc(pairCue(h, s.i)) + '</small>' : '') + '</span><span class="rc-t">' + clock(s.sec) + '</span><span class="rc-by">' + clock(s.by) + '</span></div>').join('') + '</div>' +
       '<div class="tiny center">Screenshot this, or write the clock times on tape for your wrist.</div></div>';
   }
 
@@ -166,13 +174,13 @@
   function raceStationsView(h) {
     const p = HX.plan(h), dv = HX.div(h), dbl = dv.doubles;
     let o = '';
-    if (dbl) o += '<section class="card flat"><span class="eyebrow">DOUBLES IN A NUTSHELL</span><div class="bullet info"><span>•</span><span>You run every kilometer together and must stay together the whole race.</span></div><div class="bullet info"><span>•</span><span>Split each station however you like; one partner works at a time and you can swap as often as you want.</span></div><div class="bullet info"><span>•</span><span>Weights aren\'t halved. Decide your swaps before race day and practice the calls ("last 5", "switch").</span></div></section>';
+    if (dbl) o += pairCard(h);
     o += HX.STATIONS.map((st, i) => {
       const tip = TIPS[st.key], w = dv.w[st.key], task = HX.stationTask(h, i, HX.share(h)), ex = st.ex;
       return '<section class="card st-card"><div class="row-between"><div class="grow"><span class="eyebrow">STATION ' + (i + 1) + '</span><div class="st-name">' + esc(st.name) + ' <span class="muted nowrap">' + HX.vol(st) + '</span></div>' + (w ? '<div class="small">' + esc(w) + '</div>' : '') + '</div><div class="st-goal"><span class="ml">Target</span><b>' + clock(p.st[i]) + '</b></div></div>' +
         (ex ? '<div class="pics"><figure><img src="' + esc(C.exImage(ex, 0)) + '" alt="' + esc(st.name) + '" loading="lazy" onerror="this.closest(\'.pics\').remove()"></figure><figure><img src="' + esc(C.exImage(ex, 1)) + '" alt="" loading="lazy" onerror="this.closest(\'.pics\').remove()"></figure></div>' : '') +
         tip.how.map(x => '<div class="bullet info"><span>•</span><span>' + esc(x) + '</span></div>').join('') +
-        (dbl ? '<div class="kv"><b>Doubles split</b><span class="muted small">' + esc(tip.dbl) + '</span></div>' : '') +
+        (dbl ? '<div class="kv"><b>Your split</b><span class="muted small">' + esc(pairCue(h, i)) + '</span></div>' : '') +
         (!task.real ? '<div class="kv"><b>Training at home</b><span class="muted small">' + esc(task.label.replace(/ \(.*\)$/, '')) + (task.note ? ': ' + esc(task.note) : '') + '</span></div>' : '') + '</section>';
     }).join('');
     o += '<span class="eyebrow" id="bench">BENCHMARKS</span><section class="card flat">' + HX.BENCH.filter(b => !(b.key === 'ski' && !h.equip.ski) && !(b.key === 'row' && !h.equip.row)).map(b => benchRow(b, h)).join('') +
@@ -184,9 +192,9 @@
   function planFor(r, h) {
     const p = HX.plan(h);
     if (r.kind === 'race') return p;
-    // A solo sim covers your share of each station: half the volume, at singles speed.
-    const k = (r.pct || 100) / 100, stK = k * (HX.isDoubles(h) ? HX.share(h) / 0.71 : 1);
-    return { runs: p.runs.map(x => Math.round(x * k)), st: p.st.map(x => Math.round(x * stK)), rox: p.rox.map(x => Math.round(x * k)) };
+    const k = (r.pct || 100) / 100, stK = HX.simScale(r, h); // a solo sim covers your share of each station
+    const swap = HX.swapsOf(r, h); // home swaps are timed, so their plan is the timer itself
+    return { runs: p.runs.map(x => Math.round(x * k)), st: p.st.map((x, i) => (swap.includes(i) ? HX.stationTask(h, i, HX.share(h) * k).sec : Math.round(x * stK))), rox: p.rox.map(x => Math.round(x * k)) };
   }
   async function fetchLaps(id) {
     if (isDemo()) return (D.demoLaps || {})[id] || [];
@@ -196,7 +204,7 @@
     return laps;
   }
   function raceResultsView(h) {
-    let o = '<div class="grid2"><button class="btn' + (UI.race.add && UI.race.add.mode === 'import' ? ' on' : '') + '" data-action="res-add" data-mode="import">' + ICON.download + ' From your watch</button><button class="btn' + (UI.race.add && UI.race.add.mode === 'manual' ? ' on' : '') + '" data-action="res-add" data-mode="manual">' + ICON.edit + ' Type splits</button></div>';
+    let o = '<button class="btn primary" data-action="tm-new" data-kind="' + (h.date === today() ? 'race' : 'sim') + '" data-pct="50">' + ICON.lap + ' Time a simulation on your phone</button><div class="grid2"><button class="btn' + (UI.race.add && UI.race.add.mode === 'import' ? ' on' : '') + '" data-action="res-add" data-mode="import">' + ICON.download + ' From your watch</button><button class="btn' + (UI.race.add && UI.race.add.mode === 'manual' ? ' on' : '') + '" data-action="res-add" data-mode="manual">' + ICON.edit + ' Type splits</button></div>';
     const A = UI.race.add;
     if (A && A.mode === 'import') o += importPanel(h, A);
     if (A && A.mode === 'manual') o += manualPanel(h, A);
@@ -251,19 +259,20 @@
   function viewResult(h) {
     const r = h.results.find(x => x.id === UI.race.res);
     if (!r) { UI.race.res = null; return viewRace(); }
+    const swaps = HX.swapsOf(r, h), realSt = HX.STATIONS.map((_, i) => i).filter(i => !swaps.includes(i));
     const pl = planFor(r, h), c = HX.compare(r, pl), tot = HX.resultTotal(r), ptot = HX.planTotal(pl);
     let o = header(r.name, fmtDate(r.date, 'long') + ' · ' + (r.kind === 'race' ? 'Race' : r.pct + '% simulation'), { back: 'res-close', small: true, noChip: true });
     o += '<div class="grid2"><div class="card stat-tile"><span class="ml">Total</span><span class="sv">' + clock(tot) + '</span><span class="delta ' + (tot <= ptot ? 'up' : 'down') + '">' + signed(tot - ptot) + ' vs plan</span></div>' +
       '<div class="card stat-tile"><span class="ml">Plan' + (r.kind === 'race' ? '' : ' (scaled)') + '</span><span class="sv">' + clock(ptot) + '</span><span class="ms">' + (r.kind === 'race' ? 'goal ' + clock(h.goal) : (HX.isDoubles(h) ? 'your half of each station' : r.pct + '% of race volume')) + '</span></div></div>';
     const runs = c.runs.map(x => x.actual), pruns = c.runs.map(x => x.plan);
     o += chartCard('Runs', r.roxIncluded ? 'Each run lap, Roxzone included. Watch for the fade after the sleds and lunges.' : 'Each 1 km split. Watch for the fade after the sleds and lunges.', CH.line({ labels: runs.map((_, i) => 'R' + (i + 1)), every: true, series: [{ name: 'You', color: C1, values: runs }, { name: 'Plan', color: '#9AA4B2', values: pruns }], fmt: clock, tick: v => clock(v), aria: 'Run splits against plan' }));
-    o += chartCard('Stations vs plan', 'Time gained (below zero) or lost (above zero) at each station.', CH.columns({ labels: ST_SHORT, every: true, values: c.st.map(x => x.delta), colorFn: v => (v <= 0 ? C1 : C2), name: 'vs plan', fmt: signed, tick: v => (v > 0 ? '+' : '') + v + 's', legend: [{ name: 'Faster than plan', color: C1 }, { name: 'Slower than plan', color: C2 }], aria: 'Station time against plan' }));
-    const all = c.runs.map((x, i) => ({ name: 'Run ' + (i + 1), d: x.delta })).concat(c.st.map((x, i) => ({ name: HX.STATIONS[i].name, d: x.delta })));
+    if (realSt.length > 1) o += chartCard('Stations vs plan', 'Time gained (below zero) or lost (above zero) at each station.' + (swaps.length ? ' Home swaps are left out: they run on a timer.' : ''), CH.columns({ labels: realSt.map(i => ST_SHORT[i]), every: true, values: realSt.map(i => c.st[i].delta), colorFn: v => (v <= 0 ? C1 : C2), name: 'vs plan', fmt: signed, tick: v => (v > 0 ? '+' : '') + v + 's', legend: [{ name: 'Faster than plan', color: C1 }, { name: 'Slower than plan', color: C2 }], aria: 'Station time against plan' }));
+    const all = c.runs.map((x, i) => ({ name: 'Run ' + (i + 1), d: x.delta })).concat(realSt.map(i => ({ name: HX.STATIONS[i].name, d: c.st[i].delta })));
     if (c.rox) all.push({ name: 'Roxzone', d: c.rox.delta });
     const worst = all.filter(x => x.d > 0).sort((a, b) => b.d - a.d).slice(0, 3);
     if (worst.length) o += '<section class="card"><span class="eyebrow">WHERE THE TIME WENT</span>' + worst.map(x => '<div class="row-between"><span>' + esc(x.name) + '</span><span class="delta down">' + signed(x.d) + '</span></div>').join('') + '<div class="tiny">Biggest losses against plan. Train these first, or move the time into the plan if it was too ambitious.</div></section>';
     o += '<section class="card flat"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Segment</th><th class="num">You</th><th class="num">Plan</th><th class="num">±</th></tr></thead><tbody>' +
-      c.runs.map((x, i) => '<tr><td>Run ' + (i + 1) + '</td><td class="num">' + clock(x.actual) + '</td><td class="num">' + clock(x.plan) + '</td><td class="num ' + (x.delta <= 0 ? 'good' : 'bad') + '">' + signed(x.delta) + '</td></tr><tr><td>' + esc(HX.STATIONS[i].name) + '</td><td class="num">' + clock(c.st[i].actual) + '</td><td class="num">' + clock(c.st[i].plan) + '</td><td class="num ' + (c.st[i].delta <= 0 ? 'good' : 'bad') + '">' + signed(c.st[i].delta) + '</td></tr>').join('') +
+      c.runs.map((x, i) => '<tr><td>Run ' + (i + 1) + '</td><td class="num">' + clock(x.actual) + '</td><td class="num">' + clock(x.plan) + '</td><td class="num ' + (x.delta <= 0 ? 'good' : 'bad') + '">' + signed(x.delta) + '</td></tr><tr' + (swaps.includes(i) ? ' class="swap"' : '') + '><td>' + esc(HX.STATIONS[i].name) + (swaps.includes(i) ? ' <span class="tiny">swap</span>' : '') + '</td><td class="num">' + clock(c.st[i].actual) + '</td><td class="num">' + clock(c.st[i].plan) + '</td><td class="num ' + (c.st[i].delta <= 0 ? 'good' : 'bad') + '">' + signed(c.st[i].delta) + '</td></tr>').join('') +
       (c.rox ? '<tr><td>Roxzone</td><td class="num">' + clock(c.rox.actual) + '</td><td class="num">' + clock(c.rox.plan) + '</td><td class="num ' + (c.rox.delta <= 0 ? 'good' : 'bad') + '">' + signed(c.rox.delta) + '</td></tr>' : '') +
       '</tbody><tfoot><tr><td>Total</td><td class="num">' + clock(tot) + '</td><td class="num">' + clock(ptot) + '</td><td class="num">' + signed(tot - ptot) + '</td></tr></tfoot></table></div></section>';
     o += '<button class="btn ghost danger" data-action="res-delete" data-id="' + esc(r.id) + '">Delete this result</button>';
@@ -272,7 +281,7 @@
 
   /* ----- race actions ----- */
   Object.assign(ACTIONS, {
-    'race-tab': el => { UI.race.tab = el.dataset.tab; UI.race.add = null; render(); goTop(); },
+    'race-tab': el => { UI.race.tab = el.dataset.tab; UI.race.add = null; UI.race.pair = null; render(); goTop(); },
     'race-setup': () => { UI.race.setup = true; render(); goTop(); },
     'race-setup-close': () => { UI.race.setup = false; render(); goTop(); },
     'race-start': () => {
@@ -337,14 +346,14 @@
     },
     'res-save-pending': () => {
       const r = UI.race.pending; if (!r) return;
-      const h = hx(); h.results.push(r); setHx({ results: h.results }); UI.race.add = null; UI.race.pending = null; UI.race.res = r.id; render(); goTop();
+      const h = hx(); r.swaps = HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.pending = null; UI.race.res = r.id; render(); goTop();
     },
     'res-save-manual': () => {
       const f = UI.race.add.form, runs = f.runs.map(HX.parseClock), st = f.st.map(HX.parseClock);
       if (runs.some(x => !x) || st.some(x => !x)) { toast('Fill in all 8 runs and 8 stations as m:ss.', true); return; }
       const rox = HX.parseClock(f.roxTotal);
       const r = { id: 'r' + Date.now(), date: f.date || today(), name: f.name || (f.kind === 'race' ? 'HYROX race' : 'HYROX simulation'), kind: f.kind, pct: f.kind === 'race' ? 100 : Number(f.pct) || 100, runs, st, rox: null, roxTotal: rox || 0, roxIncluded: !rox && f.kind !== 'race', source: 'manual' };
-      const h = hx(); h.results.push(r); setHx({ results: h.results }); UI.race.add = null; UI.race.res = r.id; render(); goTop();
+      const h = hx(); r.swaps = HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.res = r.id; render(); goTop();
     },
     'res-open': el => { UI.view = 'race'; UI.race.tab = 'results'; UI.race.res = el.dataset.id; UI.detail = null; render(); goTop(); },
     'res-close': () => { UI.race.res = null; render(); },

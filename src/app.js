@@ -3,15 +3,15 @@
   const C = PaceCore, LIB = PaceLibrary, CH = PaceCharts;
   const LS_KEY = 'pace.v1', DATA_KEY = 'pace.data.v1';
   const BASE = 'https://intervals.icu/api/v1';
-  const VERSION = '2.3';
+  const VERSION = '3.0';
   const C1 = '#3987e5', C2 = '#d95926';
 
   const DEFAULTS = {
     apiKey: '', athleteId: '0', age: 36, maxHr: '', planStart: '',
     schedule: Object.assign({}, C.DEFAULT_SCHEDULE), easyCeiling: true, autoSend: true, lastSent: '',
-    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '', gym: null, gymSound: true,
+    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '', gym: null, gymSound: true, timer: null, zoneMethod: 'max', restHr: 0, lthr: 0, lthrDate: '', zonesSince: '', nudges: {}, health: [], healthSkip: {}, letGo: {},
   };
-  const ZONE_OPTIONS = [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [1, 2], [2, 3], [3, 4], [4, 5]];
+  const ZONE_OPTIONS = [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [1, 2], [2, 3], [3, 4], [3.5, 4], [4, 5]];
   const PW_OPTIONS = [[45, 55], [56, 65], [65, 75], [76, 85], [88, 93], [95, 100], [100, 105], [106, 120], [120, 150]];
   const KIND_LABEL = { run: 'Run', treadmill: 'Treadmill', ride: 'Ride', zwift: 'Zwift', hike: 'Hike', strength: 'Strength', hyrox: 'HYROX', rest: 'Rest' };
 
@@ -27,6 +27,10 @@
     Object.keys(out.overrides).forEach(d => { if (d < cutoff) delete out.overrides[d]; });
     out.hyrox = PaceHyrox.normalize(s.hyrox);
     out.gym = PaceGym.normalizeGym(s.gym);
+    out.health = PaceHealth.normalize(s.health);
+    ['nudges', 'healthSkip', 'letGo'].forEach(k => { if (!out[k] || typeof out[k] !== 'object') out[k] = {}; });
+    Object.keys(out.letGo).forEach(d => { if (d < cutoff) delete out.letGo[d]; });
+    if (!out.timer || !Array.isArray(out.timer.segs) || !Array.isArray(out.timer.marks)) out.timer = null;
     return out;
   }
   function saveSettings() {
@@ -40,7 +44,7 @@
   const UI = {
     view: 'today', detail: null, edit: null, sheet: null, sub: null, planWeek: 0,
     lib: { cat: 'all', q: '', open: null, date: null, pick: null },
-    data: { tab: 'trends', range: 42, act: null, day: null, move: null }, gym: null,
+    data: { tab: 'trends', range: 42, act: null, day: null, move: null }, gym: null, timer: null, timerTick: null, invite: null, lthr: null,
     race: { tab: 'overview', setup: false, edit: false, card: false, res: null, add: null, pending: null, practice: null, tpl: true },
   };
 
@@ -169,6 +173,7 @@
         error: failed.length ? 'Some data did not load: ' + failed[0].reason.message : '',
       });
       saveCache();
+      logEstimate();
     }
     SYNC.loading = false; SYNC.label = '';
     renderSoft();
@@ -194,7 +199,7 @@
     o = o || {};
     if (isDemo()) { toast((o.prefix ? o.prefix + ' ' : '') + 'Connect Intervals.icu in Settings to send workouts.'); return; }
     if (SYNC.sending) { SYNC.resend = o; return; } // a change arrived mid-send: send again when this one finishes
-    SYNC.sending = true; SYNC.resend = null;
+    SYNC.sending = true; SYNC.resend = null; applyCfg();
     const step = label => { SYNC.label = label; paintStatus(); };
     try {
       const t = today(), id = athleteId();
@@ -220,7 +225,7 @@
       }
       S.lastSent = new Date().toISOString(); saveSettings();
       SYNC.sending = false;
-      toast((o.prefix ? o.prefix + ' ' : '') + 'Sent ' + events.length + ' workouts for the next 7 days. Sync Garmin Connect to load them on your fenix.');
+      toast((o.prefix ? o.prefix + ' ' : '') + (events.length ? 'Sent ' + events.length + (events.length === 1 ? ' workout' : ' workouts') + ' for the next 7 days. Sync Garmin Connect to load them on your fenix.' : 'The next 7 days are clear on your watch calendar.'));
       await loadAll({ skipAuto: true });
     } catch (err) {
       toast(err.message, true);
@@ -235,15 +240,24 @@
     const targets = (D.sport || []).filter(s => (s.types || []).some(t => t === 'Run' || t === 'Ride'));
     if (!targets.length) { toast('No Run or Ride sport settings found in Intervals.icu.', true); return; }
     SYNC.zones = true; SYNC.label = 'Copying zones…'; paintStatus();
-    const max = C.maxHrFor(S), tops = C.zoneTops(max);
+    const p = hrp(), max = p.max, tops = p.tops;
+    let ok = false;
     try {
-      for (const s of targets) await api('/athlete/' + athleteId() + '/sport-settings/' + s.id, { method: 'PUT', body: { max_hr: max, hr_zones: tops, hr_zone_names: C.Z_NAMES } });
+      for (const s of targets) {
+        const body = { max_hr: max, hr_zones: tops, hr_zone_names: C.Z_NAMES }, path = '/athlete/' + athleteId() + '/sport-settings/' + s.id;
+        if (p.method === 'lthr' && (s.types || []).includes('Run')) {
+          try { await api(path, { method: 'PUT', body: Object.assign({ lthr: p.lthr }, body) }); continue; } catch (e) { if (!(e.status >= 400 && e.status < 500) || e.status === 401 || e.status === 403) throw e; }
+        }
+        await api(path, { method: 'PUT', body });
+      }
+      ok = true;
       SYNC.zones = false;
       toast('Zones copied to Intervals.icu for ' + targets.map(s => s.types[0]).join(' and ') + '.');
       await loadAll({ skipAuto: true });
     } catch (err) {
       toast(err.message + ' You can enter the zones by hand in Intervals.icu settings.', true);
     } finally { SYNC.zones = false; SYNC.label = ''; paintStatus(); }
+    return ok;
   }
 
   async function testConnection() {
@@ -354,6 +368,8 @@
     close: svg('<path d="M6 6l12 12M18 6L6 18"/>', 22),
     sound: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>', 20),
     mute: svg('<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9.5l5 5M22 9.5l-5 5"/>', 20),
+    share: svg('<path d="M12 15V4M8 7.5L12 3.5l4 4M6 11H5v9h14v-9h-1"/>', 18),
+    heart: svg('<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z"/>', 20),
     lap: svg('<circle cx="12" cy="13" r="7"/><path d="M12 10v3M10 3h4M19 6l-1.5 1.5"/>', 14),
   };
   const kindIcon = s => ICON[C.kindOf(s)] || ICON.run;
@@ -394,6 +410,7 @@
   function pill(s) {
     if (s.status === 'done') return '<span class="pill good">' + ICON.check + 'Done</span>';
     if (s.status === 'missed') return '<span class="pill red">Missed</span>';
+    if (s.health && !s.done) return '<span class="pill amber">' + (s.health === 'sick' ? 'Sick' : s.health === 'ramp' ? 'Easing in' : 'Lighter') + '</span>';
     if (s.moved || s.movedTo) return '<span class="pill blue">Moved</span>';
     if (s.edited) return '<span class="pill blue">Changed</span>';
     if (s.adjusted) return '<span class="pill amber">Adjusted</span>';
@@ -426,7 +443,7 @@
     const sl = m.sleep ? cell('Sleep', C.fmtHours(m.sleep.value), m.sleep.value < 6 ? 'short' : m.sleep.value < 7 ? 'a bit short' : 'good', m.sleep.value < 6 ? 'warn' : '') : cell('Sleep', '—', 'no data');
     const fm = m.form ? cell('Form', (m.form.value >= 0 ? '+' : '') + m.form.value, m.form.value >= 0 ? 'fresh' : m.form.value < -15 ? 'fatigued' : 'training', m.form.value < -15 ? 'warn' : '') : cell('Form', '—', 'no data');
     return '<section class="card ready dimmable"><div class="ready-top"><div class="ring" style="background:conic-gradient(' + ringColor + ' ' + r.score + '%, var(--line) 0)"><div><b>' + r.score + '</b><span>READY</span></div></div>' +
-      '<div class="grow"><div class="ready-head">' + esc(r.headline) + '</div><button class="link" data-action="go-readiness">How this is calculated</button></div></div>' +
+      '<div class="grow"><div class="ready-head">' + esc(healthHeadline() || r.headline) + '</div><button class="link" data-action="go-readiness">How this is calculated</button></div></div>' +
       '<div class="metrics">' + hrv + rhr + sl + fm + '</div></section>';
   }
   function workoutCard(s, eyebrow) {
@@ -434,8 +451,8 @@
     return '<section class="card workout"><div class="row-between"><span class="eyebrow">' + esc(eyebrow) + ' · ' + esc(KIND_LABEL[C.kindOf(s)].toUpperCase()) + '</span>' + pill(s) + '</div>' +
       '<button class="sess" data-action="open" data-date="' + s.date + '"><span class="sess-icon k-' + C.kindOf(s) + '">' + kindIcon(s) + '</span><span class="grow"><span class="sess-name">' + esc(s.name) + '</span><span class="muted">' + esc(isRest ? 'Rest day · optional 10 min mobility' : s.summary) + '</span></span>' + ICON.chev + '</button>' +
       (isRest ? '' : (s.sport === 'WeightTraining' ? thumbs(s) : shapeBar(s, 34))) +
-      ((s.adjusted || s.edited || s.moved) && s.notes[0] ? '<div class="why">' + ICON.info + '<span>' + esc(s.notes[0]) + '</span></div>' : '') +
-      '<div class="grid2">' + (canGym(s) ? '<button class="btn primary" data-action="gym-start" data-date="' + s.date + '">' + (S.gym.live && S.gym.live.date === s.date ? 'Resume gym mode' : 'Start gym mode') + '</button>' : '<button class="btn primary" data-action="open" data-date="' + s.date + '">' + (isRest ? 'View day' : 'View workout') + '</button>') + '<button class="btn" data-action="change" data-date="' + s.date + '">' + ICON.swap + ' Change</button></div>' +
+      ((s.adjusted || s.edited || s.moved || s.health) && s.notes[0] ? '<div class="why">' + ICON.info + '<span>' + esc(s.notes[0]) + '</span></div>' : '') +
+      '<div class="grid2">' + (canTime(s) ? '<button class="btn primary" data-action="tm-new" data-kind="' + (s.type === 'hxRace' ? 'race' : 'sim') + '" data-pct="' + (s.simPct || 100) + '">Race timer</button>' : canGym(s) ? '<button class="btn primary" data-action="gym-start" data-date="' + s.date + '">' + (S.gym.live && S.gym.live.date === s.date ? 'Resume gym mode' : 'Start gym mode') + '</button>' : '<button class="btn primary" data-action="open" data-date="' + s.date + '">' + (isRest ? 'View day' : 'View workout') + '</button>') + '<button class="btn" data-action="change" data-date="' + s.date + '">' + ICON.swap + ' Change</button></div>' +
       watchLine(s) + '</section>';
   }
   function weekStrip(week) {
@@ -448,10 +465,11 @@
   }
   function viewToday() {
     const t = today(), r = ready(), s = sessionFor(t);
-    return header('Today', fmtDate(t, 'long')) + banner() + gymStrip() + raceStrip() + backupStrip() + readinessCard(r) + workoutCard(s, 'TODAY') + weekStrip(plan(C.mondayOf(t), 7)) + sendBlock();
+    return header('Today', fmtDate(t, 'long')) + banner() + healthBanner() + timerStrip() + gymStrip() + raceStrip() + (bodyNudge() || makeupCard() || nudge()) + readinessCard(r) + healthLink() + workoutCard(s, 'TODAY') + mondayRecap() + lastReview() + weekStrip(plan(C.mondayOf(t), 7)) + sendBlock() + backupStrip();
   }
 
   /* ---------------- Plan ---------------- */
+  function rowScore(d) { const r = reviewOf(d); return r ? ' · <b class="rv-' + r.tone + '">' + r.label + '</b>' : ''; }
   function viewPlan() {
     const t = today(), mon = C.addDays(C.mondayOf(t), UI.planWeek * 7), days = plan(mon, 7), wi = days[0].week;
     const label = UI.planWeek === 0 ? 'This week' : UI.planWeek === 1 ? 'Next week' : UI.planWeek === -1 ? 'Last week' : fmtDate(mon) + ' – ' + fmtDate(C.addDays(mon, 6));
@@ -468,12 +486,14 @@
     const where = wi.race && wi.race.weeksOut > 0 ? wi.phase + ' · ' + wi.race.weeksOut + (wi.race.weeksOut === 1 ? ' week' : ' weeks') + ' to race' : wi.race ? wi.phase : 'Week ' + wi.week + ' · ' + wi.phase;
     let h = header('Plan', where + (wi.deload ? ' · recovery week' : '')) + banner();
     h += '<div class="weeknav"><button class="icon-btn" data-action="week" data-d="-1" aria-label="Previous week"' + (UI.planWeek <= -8 ? ' disabled' : '') + '>' + ICON.back + '</button><b>' + esc(label) + '</b><button class="icon-btn flip" data-action="week" data-d="1" aria-label="Next week"' + (UI.planWeek >= 6 ? ' disabled' : '') + '>' + ICON.back + '</button></div>';
+    if (UI.planWeek < 0) h += weekCard(mon, 'HOW THE WEEK WENT');
+    if (UI.planWeek === 0) h += healthBanner() + makeupCard();
     h += '<section class="card"><div class="row-between"><b>' + C.fmtMin(total) + ' planned</b><span class="muted small">' + (planned ? done + ' of ' + planned + ' done so far' : days.filter(d => d.sport).length + ' sessions') + '</span></div>' +
       '<div class="split" role="img" aria-label="Planned time by sport">' + Object.keys(byCat).filter(k => byCat[k]).map(k => '<div style="flex:' + byCat[k] + ';background:' + C.SPORT_CATS[k].color + '"></div>').join('') + '</div>' +
       '<div class="lg">' + Object.keys(byCat).filter(k => byCat[k]).map(k => '<span><i class="sq" style="background:' + C.SPORT_CATS[k].color + '"></i>' + C.SPORT_CATS[k].label + ' ' + C.fmtMin(byCat[k]) + '</span>').join('') + '</div>' +
       '<div class="row-between small"><span>Run, ride & hike intensity</span><span class="muted">' + ep + '% easy · target 80%</span></div>' +
       '<div class="split thin" role="img" aria-label="' + ep + ' percent easy"><div style="flex:' + easy + ';background:var(--z2)"></div><div style="flex:' + hard + ';background:var(--z4)"></div></div></section>';
-    h += '<div class="list">' + days.map(d => '<button class="li' + (d.date === t ? ' on' : '') + '" data-action="open" data-date="' + d.date + '"><span class="li-day"><b>' + C.DAY_SHORT[C.dayIndex(d.date)] + '</b>' + C.parseYmd(d.date).getDate() + '</span><span class="li-icon k-' + C.kindOf(d) + '">' + kindIcon(d) + '</span><span class="li-main"><span class="li-name">' + esc(d.name) + '</span><span class="muted small">' + esc(d.sport ? d.summary : 'Rest day') + '</span></span>' + pill(d) + '</button>').join('') + '</div>';
+    h += '<div class="list">' + days.map(d => '<button class="li' + (d.date === t ? ' on' : '') + '" data-action="open" data-date="' + d.date + '"><span class="li-day"><b>' + C.DAY_SHORT[C.dayIndex(d.date)] + '</b>' + C.parseYmd(d.date).getDate() + '</span><span class="li-icon k-' + C.kindOf(d) + '">' + kindIcon(d) + '</span><span class="li-main"><span class="li-name">' + esc(d.name) + '</span><span class="muted small">' + esc(d.sport || d.health ? d.summary : 'Rest day') + rowScore(d) + '</span></span>' + pill(d) + '</button>').join('') + '</div>';
     const notes = C.planNotes(days);
     if (notes.length) h += '<section class="card"><span class="eyebrow">WHY THE PLAN LOOKS LIKE THIS</span>' + notes.map(n => '<div class="bullet ' + n.tone + '"><span>•</span><span>' + esc(n.text) + '</span></div>').join('') + '</section>';
     h += '<button class="btn" data-action="go-sub" data-sub="schedule">Edit weekly schedule</button>';
@@ -482,8 +502,7 @@
 
   /* ---------------- shared workout body ---------------- */
   function stepRow(st, start) {
-    const max = C.maxHrFor(S);
-    const target = C.targetLabel(st, max, ftp());
+    const target = C.targetLabel(st, hrp(), ftp());
     const sub = target || (st.kind === 'lift' ? st.sets + ' sets of ' + st.reps : st.lap ? 'Press lap when done' : 'No target, go by feel');
     const amt = st.dist ? distLabel(st.dist) + ' · ~' + C.fmtClock(st.sec) : st.lap ? '~' + C.fmtClock(st.sec) : C.fmtClock(st.sec);
     const title = st.kind === 'lift' ? st.move : st.label + (st.race ? '' : ' · ' + amt);
@@ -574,6 +593,8 @@
     let h = header(s.name, fmtDate(s.date, 'long') + (s.sport ? ' · ' + C.fmtMin(C.totalSec(s.blocks)) : ''), { back: 'back', small: true, noChip: true,
       right: canChange && s.sport ? '<button class="icon-btn" data-action="edit" aria-label="Edit steps">' + ICON.edit + '</button>' : '' });
     if (canGym(s)) h += '<button class="btn primary" data-action="gym-start" data-date="' + s.date + '">' + ICON.strength + (S.gym.live && S.gym.live.date === s.date ? ' Resume gym mode' : ' Start gym mode') + '</button>';
+    if (canTime(s)) h += '<button class="btn primary" data-action="tm-new" data-kind="' + (s.type === 'hxRace' ? 'race' : 'sim') + '" data-pct="' + (s.simPct || 100) + '">' + ICON.lap + ' Time it on your phone</button>';
+    h += reviewCard(reviewOf(s), 'HOW IT WENT');
     h += sessionBody(s);
     if (s.done) {
       const act = (D.activities || []).find(a => (a.start_date_local || '').slice(0, 10) === s.date && C.catOf(a.type) === C.catOf(s.sport));
@@ -596,7 +617,7 @@
       if (ind) o.push({ a: 'ch-indoor', i: ICON.indoor, t: s.sport === 'Ride' ? 'Move to Zwift' : 'Move to the treadmill', d: s.sport === 'Ride' ? 'Heart rate zones become power targets for ERG' : 'Same workout, started from Treadmill on the watch' });
       if (s.treadmill || s.sport === 'VirtualRide') o.push({ a: 'ch-outdoor', i: ICON.outdoor, t: 'Move outside', d: s.sport === 'VirtualRide' ? 'Power targets become heart rate zones' : 'Same workout on the road' });
     }
-    o.push({ a: 'ch-library', i: ICON.book, t: s.sport ? 'Swap for a library workout' : 'Add a workout from the library', d: 'Pick from 46 runs, rides, Zwift, hikes and lifts' });
+    o.push({ a: 'ch-library', i: ICON.book, t: s.sport ? 'Swap for a library workout' : 'Add a workout from the library', d: 'Pick from ' + LIB.TEMPLATES.length + ' runs, rides, Zwift, hikes and lifts' });
     if (canMove(s)) o.push({ a: 'ch-move', i: ICON.move, t: 'Move to another day', d: 'Swaps with whatever is planned there' });
     if (s.sport) o.push({ a: 'ch-edit', i: ICON.edit, t: 'Edit steps', d: 'Change durations, targets, repeats or exercises' });
     if (s.sport) o.push({ a: 'ch-rest', i: ICON.rest, t: 'Make it a rest day', d: 'Removes it from your watch' });
@@ -606,6 +627,7 @@
   function renderSheet() {
     const el = document.getElementById('sheet');
     if (!UI.sheet) { el.hidden = true; el.innerHTML = ''; document.body.classList.remove('sheet-open'); return; }
+    if (UI.sheet.health) { renderHealthSheet(el); return; }
     const s = sessionFor(UI.sheet.date);
     if (UI.sheet.move) { renderMoveSheet(el, s); return; }
     el.innerHTML = '<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab"></div>' +
@@ -622,6 +644,8 @@
     afterChange(date, msg);
   }
   function afterChange(date, msg) {
+    // A day you change yourself while sick or worn out stays the way you set it.
+    if (S.overrides[date] && PaceHealth.on(S.health, date, today()) && !S.healthSkip[date]) { S.healthSkip[date] = true; saveSettings(); render(); }
     if (isDemo()) toast(msg + ' Connect Intervals.icu to send it to your watch.');
     else if (within7(date)) sendWeek({ prefix: msg });
     else toast(msg + ' It goes to your watch when it\'s within 7 days.');
@@ -790,6 +814,7 @@
       statTile('Sleep · 7-day avg', has(sl7) ? C.fmtHours(sl7) : '—', deltaHtml(has(sl7) && has(sl28) ? sl7 - sl28 : null, true, ' h', 'prior 4 wk')) +
       statTile('Fitness (CTL)', has(ctlNow) ? Math.round(ctlNow) : '—', deltaHtml(has(ctlNow) && has(ctlWk) ? ctlNow - ctlWk : null, null, '', '7 days ago')) + '</div>';
     const n = X.dates.length;
+    h += fitnessChart();
     h += chartCard('Readiness score', 'Pace\'s daily score. 65+ means train as planned.', CH.line({ dates: X.dates, series: [{ name: 'Readiness', color: C1, values: X.ready }], fmt: v => Math.round(v), yMin: 0, yMax: 100, aria: 'Readiness score over the last ' + n + ' days' }));
     h += chartCard('HRV', 'Overnight heart rate variability. Higher than your normal range usually means well recovered.', CH.line({ dates: X.dates, series: [{ name: 'Nightly', color: C1, values: X.hrv }, { name: '7-day average', color: C2, values: X.hrv7 }], band: { lo: X.lo, hi: X.hi, color: C1, name: 'Normal range (28 days)' }, fmt: v => Math.round(v) + ' ms', aria: 'HRV nightly and 7-day average' }));
     h += chartCard('Resting heart rate', 'Creeping up for several days can mean fatigue, illness or poor sleep.', CH.line({ dates: X.dates, series: [{ name: 'Resting HR', color: C1, values: X.rhr }], fmt: v => Math.round(v) + ' bpm', aria: 'Resting heart rate' }));
@@ -872,7 +897,9 @@
       const p = C.totalSec(planned.blocks), act = a.moving_time || 0, diff = p ? Math.round((act - p) / p * 100) : 0;
       h += '<section class="card"><span class="eyebrow">PLANNED VS DONE</span><div class="row-between"><span>' + esc(planned.name) + '</span><button class="link" data-action="open" data-date="' + d + '">Open plan</button></div>' +
         '<div class="grid2"><div><span class="ml">Planned</span><div class="sv sm">' + C.fmtMin(p) + '</div></div><div><span class="ml">Done</span><div class="sv sm">' + C.fmtMin(act) + ' <span class="muted small">(' + (diff >= 0 ? '+' : '') + diff + '%)</span></div></div></div></section>';
+      h += reviewCard(reviewFor(planned, a, d), 'HOW IT WENT');
     }
+    if (cat === 'run' && a.moving_time >= 1740 && a.average_heartrate) h += '<button class="btn" data-action="lthr-read" data-id="' + esc(a.id) + '">' + ICON.run + ' Use as a threshold test</button>';
     h += rawTable(a);
     return h;
   }
@@ -979,7 +1006,7 @@
     let h = header('Settings', 'Pace ' + VERSION);
     h += '<span class="eyebrow">CONNECTION</span><div class="sgroup">' + srow('connection', 'Intervals.icu', isDemo() ? 'Not connected · demo mode' : 'Connected' + (D.athlete && D.athlete.name ? ' as ' + D.athlete.name : '') + (D.syncedAt ? ' · updated ' + timeAgo(D.syncedAt) : ''), ICON.watch) + srow('indoor', 'Zwift & treadmill', 'How indoor workouts reach Zwift and your watch', ICON.zwift) + '</div>';
     h += '<span class="eyebrow">TRAINING</span><div class="sgroup">' + srow('schedule', 'Weekly schedule', sched + ' training days · plan started ' + fmtDate(settings().planStart), ICON.book) +
-      srow('zones', 'Heart rate & power zones', 'Max HR ' + C.maxHrFor(S) + (Number(S.maxHr) > 0 ? '' : ' (estimated)') + (ftp() ? ' · FTP ' + ftp() + ' W' : ''), ICON.run) +
+      srow('zones', 'Heart rate & power zones', 'Max HR ' + C.maxHrFor(S) + (Number(S.maxHr) > 0 ? '' : ' (estimated)') + ' · easy up to ' + hrp().tops[1] + (ftp() ? ' · FTP ' + ftp() + ' W' : ''), ICON.run) +
       srow('watch', 'Watch, alerts & units', (S.autoSend ? 'Auto-send on' : 'Auto-send off') + ' · ' + (IMP() ? 'miles' : 'kilometers'), ICON.strength) + '</div>';
     const H = hx();
     h += '<span class="eyebrow">RACE</span><div class="sgroup"><button class="srow" data-action="race-open-setup"><span class="so-icon">' + ICON.flag + '</span><span class="grow"><b>HYROX race</b><span class="muted small">' + esc(H.on && H.date ? (H.event || 'HYROX') + ' · ' + fmtDate(H.date) + ' · ' + HX.div(H).label : 'Off · set a race date to train for it') + '</span></span>' + ICON.chev + '</button></div>';
@@ -1011,22 +1038,22 @@
         '<div class="tiny">Workouts marked "workout" get harder each week, then back off every 4th week. Keep hard days apart, with an easy day or rest between them.</div></section>';
     }
     if (UI.sub === 'zones') {
-      const max = C.maxHrFor(S), est = !(Number(S.maxHr) > 0), r = ready();
+      const prof = hrp(), max = prof.max, est = !(Number(S.maxHr) > 0), r = ready();
       const runSet = (D.sport || []).find(s => (s.types || []).includes('Run'));
-      let h = header('Zones', 'Heart rate (% of max) and power', back);
+      let h = header('Zones', 'Heart rate and power', back) + lthrCard();
       h += '<div class="grid2"><label class="card stat"><span class="ml">Max heart rate (bpm)</span><input type="number" inputmode="numeric" min="120" max="230" placeholder="' + C.estMaxHr(S.age) + '" value="' + esc(S.maxHr) + '" data-setting="maxHr"><span class="ms' + (est ? ' warn' : '') + '">' + (est ? 'Estimated from age' : 'Your measured max') + '</span></label>' +
         '<label class="card stat"><span class="ml">Age</span><input type="number" inputmode="numeric" min="10" max="99" value="' + esc(S.age) + '" data-setting="age"><span class="ms">Resting HR ' + (r && r.metrics.rhr ? r.metrics.rhr.value + ' bpm' : '—') + '</span></label></div>';
-      h += '<div class="list">' + C.zoneRanges(max).slice().reverse().map(z => '<div class="card zone"><span class="zbadge" style="background:' + C.Z_COLORS[z.zone - 1] + '">' + z.zone + '</span><div class="grow"><div class="step-name">' + C.Z_NAMES[z.zone - 1] + '</div><div class="muted small">' + C.Z_USES[z.zone - 1] + '</div></div><span class="zr">' + (z.zone === 1 ? '< ' + z.hi : z.lo + '–' + z.hi) + '</span></div>').join('') + '</div>';
+      h += zoneChooser() + '<span class="eyebrow">YOUR ZONES</span><div class="list">' + C.zoneRanges(prof).slice().reverse().map(z => '<div class="card zone"><span class="zbadge" style="background:' + C.Z_COLORS[z.zone - 1] + '">' + z.zone + '</span><div class="grow"><div class="step-name">' + C.Z_NAMES[z.zone - 1] + '</div><div class="muted small">' + C.Z_USES[z.zone - 1] + '</div></div><span class="zr">' + (z.zone === 1 ? '< ' + z.hi : z.lo + '–' + z.hi) + '</span></div>').join('') + '</div>';
       if (!isDemo() && D.loaded) {
         const icuTops = runSet && runSet.hr_zones ? runSet.hr_zones.slice(0, 5) : null;
-        const match = icuTops && icuTops.join() === C.zoneTops(max).join() && runSet.max_hr === max;
+        const match = zonesMatch();
         h += '<section class="card ' + (match ? '' : 'warn-card') + '"><b>' + (match ? 'Intervals.icu matches' : 'Intervals.icu zones differ') + '</b><span class="muted small">' +
           (runSet ? 'Intervals.icu Run: max ' + esc(runSet.max_hr || '—') + ', zone tops ' + esc(icuTops ? icuTops.join(' / ') : 'not set') + '. Workouts use Intervals.icu\'s zones, so keep them in step.' : 'Could not read your Intervals.icu sport settings.') + '</span>' +
           (match ? '' : '<button class="btn" data-action="syncZones" data-zones-btn' + (SYNC.zones ? ' disabled' : '') + '>' + (SYNC.zones ? spinLabel('Copying…') : 'Copy these zones to Intervals.icu') + '</button>') + '</section>';
       }
       h += '<section class="card"><span class="eyebrow">POWER ZONES (ZWIFT)</span>' + C.PZ_NAMES.map((n, i) => '<div class="zt"><span class="zdot" style="background:' + C.Z_COLORS[i] + '"></span><span class="grow">' + n + '</span><span class="muted small">' + C.PZ_RANGES[i] + (ftp() ? ' · ' + ['< ' + Math.round(ftp() * .55), Math.round(ftp() * .56) + '–' + Math.round(ftp() * .75), Math.round(ftp() * .76) + '–' + Math.round(ftp() * .9), Math.round(ftp() * .91) + '–' + Math.round(ftp() * 1.05), '> ' + Math.round(ftp() * 1.05)][i] + ' W' : '') + '</span></div>').join('') +
         '<div class="tiny">' + (ftp() ? 'FTP ' + ftp() + ' W from Intervals.icu.' : 'No FTP in Intervals.icu yet. Zwift\'s Ramp Test sets one in Zwift; copy it into Intervals.icu too.') + '</div></section>';
-      h += '<section class="card tipcard"><b>Make these yours</b><span class="small">Age formulas can be off by 10+ bpm. After a few hard efforts, use the highest heart rate you\'ve seen as your max. Set the same max in Garmin Connect\'s heart rate zones so the watch agrees.</span></section>';
+      h += '<section class="card tipcard"><b>Keep the watch in step</b><span class="small">Age formulas can be off by 10 bpm or more, so Pace tells you when a workout beats your max. Set the same max in Garmin Connect\'s heart rate zones too, so the zone your watch shows matches.</span></section>';
       return h;
     }
     if (UI.sub === 'watch') {
@@ -1081,9 +1108,9 @@
       return '<select data-ef="pw" data-p="' + path + '" aria-label="Power target">' + '<option value=""' + (cur ? '' : ' selected') + '>No target</option>' +
         opts.map(o => { const v = o.join('-'); return '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + (st.ramp && v === cur ? 'Ramp ' : '') + (o[0] === o[1] ? o[0] : o[0] + '–' + o[1]) + '% FTP</option>'; }).join('') + '</select>';
     }
-    const cur = st.zone ? st.zone.join('-') : '', r = C.zoneRanges(C.maxHrFor(S));
+    const cur = st.zone ? st.zone.join('-') : '';
     return '<select data-ef="zone" data-p="' + path + '" aria-label="Heart rate zone"><option value=""' + (cur ? '' : ' selected') + '>No target</option>' +
-      ZONE_OPTIONS.map(z => { const v = z.join('-'), bpm = z[0] === 1 ? '<' + r[z[1] - 1].hi : r[z[0] - 1].lo + '–' + r[z[1] - 1].hi; return '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>Z' + (z[0] === z[1] ? z[0] : z[0] + '–' + z[1]) + ' · ' + bpm + '</option>'; }).join('') + '</select>';
+      ZONE_OPTIONS.map(z => { const v = z.join('-'), b = C.zoneBounds(z, hrp()), bpm = z[0] === 1 ? '<' + b[1] : b[0] + '–' + b[1]; return '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + (z[0] % 1 ? 'Race effort' : 'Z' + (z[0] === z[1] ? z[0] : z[0] + '–' + z[1])) + ' · ' + bpm + '</option>'; }).join('') + '</select>';
   }
   function moveBtns(path, i, n) {
     return '<span class="ed-btns"><button class="mini" data-action="ed-up" data-p="' + path + '" aria-label="Move up"' + (i === 0 ? ' disabled' : '') + '>' + ICON.up + '</button>' +
@@ -1222,6 +1249,8 @@
   /* ---------------- render ---------------- */
   let pendingRender = false;
   function currentView() {
+    if (UI.invite) return viewInvite();
+    if (UI.timer && S.timer) return viewTimer();
     if (UI.gym) return viewGym();
     if (UI.edit) return UI.edit.picker ? viewPicker() : UI.edit.lib ? viewLibrary(true) : viewEdit();
     if (UI.detail) return viewDay();
@@ -1235,7 +1264,8 @@
   function render() {
     pendingRender = false;
     CH.reset();
-    document.body.classList.toggle('gym-on', !!UI.gym);
+    applyCfg();
+    document.body.classList.toggle('gym-on', !!UI.gym || !!UI.timer || !!UI.invite);
     const view = document.getElementById('view');
     view.innerHTML = currentView();
     CH.bind(view);
@@ -1247,7 +1277,7 @@
   function renderSoft() {
     const ae = document.activeElement;
     if (ae && ae.closest && ae.closest('#view') && /INPUT|SELECT|TEXTAREA/.test(ae.tagName) && ae.type !== 'checkbox') { pendingRender = true; paintStatus(); return; }
-    if (UI.edit || UI.gym) { paintStatus(); return; }
+    if (UI.edit || UI.gym || UI.timer || UI.invite) { paintStatus(); return; }
     render();
   }
   document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !(document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName))) render(); }, 0));
@@ -1318,6 +1348,9 @@
   };
 /*__RACE__*/
 /*__GYM__*/
+/*__LEARN__*/
+/*__CARE__*/
+/*__TIMER__*/
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]');
     if (!el || el.disabled) return;
@@ -1335,11 +1368,13 @@
     if (UI.edit && (el.dataset.ed || el.dataset.ef)) { editField(el); return; }
     if (el.dataset.restore) { const f = el.files && el.files[0]; el.value = ''; if (f) restoreBackup(f); return; }
     if (gymField(el)) return;
+    if (pairField(el)) return;
     if (raceField(el)) return;
     if (el.dataset.setting) {
       const k = el.dataset.setting, was = S[k];
       S[k] = el.type === 'checkbox' ? el.checked : el.value.trim();
       if (k === 'age') S.age = Number(S.age) || 36;
+      if ((k === 'age' || k === 'maxHr') && was !== S[k]) S.zonesSince = today();
       if (k === 'apiKey' && S.apiKey && !S.planStart) S.planStart = C.mondayOf(today());
       saveSettings();
       if ((k === 'apiKey' || k === 'athleteId') && was !== S[k]) { D = EMPTY(); loadCache(); render(); loadAll({ skipAuto: true }); return; }
@@ -1355,7 +1390,10 @@
 
   /* ---------------- start ---------------- */
   loadCache();
+  UI.invite = parseShare(location.hash);
+  if (S.timer && S.timer.t0 && C.daysBetween(S.timer.date, today()) > 0) S.timer = null; // left running since another day
   render();
+  window.addEventListener('hashchange', () => { const v = parseShare(location.hash); if (v) { UI.invite = v; render(); goTop(); } });
   // Offline copy of the app, and ask the phone not to clear Pace's storage when space runs low.
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('./sw.js').catch(() => {});
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
