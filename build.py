@@ -35,7 +35,7 @@ def main() -> None:
     html = html.replace("/*__LIBRARY__*/", (ROOT / "src/library.js").read_text())
     html = html.replace("/*__CHARTS__*/", (ROOT / "src/charts.js").read_text())
     app = (ROOT / "src/app.js").read_text().replace("/*__RACE__*/", (ROOT / "src/race.js").read_text())
-    for part in ("gym", "learn", "care", "timer"):
+    for part in ("gym", "learn", "care", "timer", "check"):
         app = app.replace(f"/*__{part.upper()}__*/", (ROOT / f"src/{part}.js").read_text())
     html = html.replace("/*__APP__*/", app)
     out = ROOT / "index.html"

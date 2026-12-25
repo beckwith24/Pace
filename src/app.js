@@ -3,13 +3,13 @@
   const C = PaceCore, LIB = PaceLibrary, CH = PaceCharts;
   const LS_KEY = 'pace.v1', DATA_KEY = 'pace.data.v1';
   const BASE = 'https://intervals.icu/api/v1';
-  const VERSION = '3.0';
+  const VERSION = '3.1';
   const C1 = '#3987e5', C2 = '#d95926';
 
   const DEFAULTS = {
     apiKey: '', athleteId: '0', age: 36, maxHr: '', planStart: '',
     schedule: Object.assign({}, C.DEFAULT_SCHEDULE), easyCeiling: true, autoSend: true, lastSent: '',
-    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '', gym: null, gymSound: true, timer: null, zoneMethod: 'max', restHr: 0, lthr: 0, lthrDate: '', zonesSince: '', nudges: {}, health: [], healthSkip: {}, letGo: {},
+    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '', gym: null, gymSound: true, timer: null, zoneMethod: 'max', restHr: 0, lthr: 0, lthrDate: '', zonesSince: '', nudges: {}, health: [], healthSkip: {}, letGo: {}, kit: {}, busy: {}, checks: {}, lastCheck: null, auto: false, autoWas: false, autoErr: '',
   };
   const ZONE_OPTIONS = [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [1, 2], [2, 3], [3, 4], [3.5, 4], [4, 5]];
   const PW_OPTIONS = [[45, 55], [56, 65], [65, 75], [76, 85], [88, 93], [95, 100], [100, 105], [106, 120], [120, 150]];
@@ -28,12 +28,13 @@
     out.hyrox = PaceHyrox.normalize(s.hyrox);
     out.gym = PaceGym.normalizeGym(s.gym);
     out.health = PaceHealth.normalize(s.health);
-    ['nudges', 'healthSkip', 'letGo'].forEach(k => { if (!out[k] || typeof out[k] !== 'object') out[k] = {}; });
+    ['nudges', 'healthSkip', 'letGo', 'kit', 'busy', 'checks'].forEach(k => { if (!out[k] || typeof out[k] !== 'object') out[k] = {}; });
     Object.keys(out.letGo).forEach(d => { if (d < cutoff) delete out.letGo[d]; });
     if (!out.timer || !Array.isArray(out.timer.segs) || !Array.isArray(out.timer.marks)) out.timer = null;
     return out;
   }
   function saveSettings() {
+    queueState(); // keeps the morning update's copy of the plan current
     try { localStorage.setItem(LS_KEY, JSON.stringify(S)); return true; } catch (e) { return false; /* private mode or full */ }
   }
 
@@ -174,6 +175,7 @@
       });
       saveCache();
       logEstimate();
+      if (S.auto && !failed.length) { const notes = await autoNotes(id); D.job = jobFrom(notes); noteSeen(notes); saveCache(); pushState(); }
     }
     SYNC.loading = false; SYNC.label = '';
     renderSoft();
@@ -203,12 +205,10 @@
     const step = label => { SYNC.label = label; paintStatus(); };
     try {
       const t = today(), id = athleteId();
-      const days = plan(t, 7).filter(d => d.type !== 'rest' && d.sport);
-      const events = days.map(C.toEvent);
+      const events = C.weekEvents(plan(t, 7)); // the same rules the morning update uses
       step('Checking your calendar…');
       const existing = await api('/athlete/' + id + '/events?oldest=' + t + '&newest=' + C.addDays(t, 6) + '&category=WORKOUT') || [];
-      const keep = new Set(events.map(e => e.external_id));
-      const stale = existing.filter(e => e.external_id && e.external_id.indexOf('pace-') === 0 && !keep.has(e.external_id));
+      const stale = C.staleEvents(existing, events);
       for (let i = 0; i < stale.length; i++) {
         step('Removing old workout ' + (i + 1) + ' of ' + stale.length + '…');
         await api('/athlete/' + id + '/events/' + stale[i].id, { method: 'DELETE' });
@@ -410,8 +410,9 @@
   function pill(s) {
     if (s.status === 'done') return '<span class="pill good">' + ICON.check + 'Done</span>';
     if (s.status === 'missed') return '<span class="pill red">Missed</span>';
-    if (s.health && !s.done) return '<span class="pill amber">' + (s.health === 'sick' ? 'Sick' : s.health === 'ramp' ? 'Easing in' : 'Lighter') + '</span>';
+    if (s.health && !s.done) return '<span class="pill amber">' + (s.health === 'sick' ? 'Sick' : s.health === 'ramp' ? 'Easing in' : s.health === 'hurt' ? 'Adjusted' : 'Lighter') + '</span>';
     if (s.moved || s.movedTo) return '<span class="pill blue">Moved</span>';
+    if (s.busy && !s.sport) return '<span class="pill blue">Skipped</span>';
     if (s.edited) return '<span class="pill blue">Changed</span>';
     if (s.adjusted) return '<span class="pill amber">Adjusted</span>';
     return '';
@@ -488,6 +489,7 @@
     h += '<div class="weeknav"><button class="icon-btn" data-action="week" data-d="-1" aria-label="Previous week"' + (UI.planWeek <= -8 ? ' disabled' : '') + '>' + ICON.back + '</button><b>' + esc(label) + '</b><button class="icon-btn flip" data-action="week" data-d="1" aria-label="Next week"' + (UI.planWeek >= 6 ? ' disabled' : '') + '>' + ICON.back + '</button></div>';
     if (UI.planWeek < 0) h += weekCard(mon, 'HOW THE WEEK WENT');
     if (UI.planWeek === 0) h += healthBanner() + makeupCard();
+    if (UI.planWeek >= 0) h += busyBanner(mon);
     h += '<section class="card"><div class="row-between"><b>' + C.fmtMin(total) + ' planned</b><span class="muted small">' + (planned ? done + ' of ' + planned + ' done so far' : days.filter(d => d.sport).length + ' sessions') + '</span></div>' +
       '<div class="split" role="img" aria-label="Planned time by sport">' + Object.keys(byCat).filter(k => byCat[k]).map(k => '<div style="flex:' + byCat[k] + ';background:' + C.SPORT_CATS[k].color + '"></div>').join('') + '</div>' +
       '<div class="lg">' + Object.keys(byCat).filter(k => byCat[k]).map(k => '<span><i class="sq" style="background:' + C.SPORT_CATS[k].color + '"></i>' + C.SPORT_CATS[k].label + ' ' + C.fmtMin(byCat[k]) + '</span>').join('') + '</div>' +
@@ -496,6 +498,7 @@
     h += '<div class="list">' + days.map(d => '<button class="li' + (d.date === t ? ' on' : '') + '" data-action="open" data-date="' + d.date + '"><span class="li-day"><b>' + C.DAY_SHORT[C.dayIndex(d.date)] + '</b>' + C.parseYmd(d.date).getDate() + '</span><span class="li-icon k-' + C.kindOf(d) + '">' + kindIcon(d) + '</span><span class="li-main"><span class="li-name">' + esc(d.name) + '</span><span class="muted small">' + esc(d.sport || d.health ? d.summary : 'Rest day') + rowScore(d) + '</span></span>' + pill(d) + '</button>').join('') + '</div>';
     const notes = C.planNotes(days);
     if (notes.length) h += '<section class="card"><span class="eyebrow">WHY THE PLAN LOOKS LIKE THIS</span>' + notes.map(n => '<div class="bullet ' + n.tone + '"><span>•</span><span>' + esc(n.text) + '</span></div>').join('') + '</section>';
+    if (UI.planWeek >= 0 && !busyOf(mon) && !healthNow() && C.addDays(mon, 6) >= t) h += '<button class="btn" data-action="busy-open" data-mon="' + mon + '">Busy week? Pick your days</button>';
     h += '<button class="btn" data-action="go-sub" data-sub="schedule">Edit weekly schedule</button>';
     return h;
   }
@@ -595,6 +598,7 @@
     if (canGym(s)) h += '<button class="btn primary" data-action="gym-start" data-date="' + s.date + '">' + ICON.strength + (S.gym.live && S.gym.live.date === s.date ? ' Resume gym mode' : ' Start gym mode') + '</button>';
     if (canTime(s)) h += '<button class="btn primary" data-action="tm-new" data-kind="' + (s.type === 'hxRace' ? 'race' : 'sim') + '" data-pct="' + (s.simPct || 100) + '">' + ICON.lap + ' Time it on your phone</button>';
     h += reviewCard(reviewOf(s), 'HOW IT WENT');
+    h += kitToggle(s);
     h += sessionBody(s);
     if (s.done) {
       const act = (D.activities || []).find(a => (a.start_date_local || '').slice(0, 10) === s.date && C.catOf(a.type) === C.catOf(s.sport));
@@ -628,6 +632,7 @@
     const el = document.getElementById('sheet');
     if (!UI.sheet) { el.hidden = true; el.innerHTML = ''; document.body.classList.remove('sheet-open'); return; }
     if (UI.sheet.health) { renderHealthSheet(el); return; }
+    if (UI.sheet.busy) { renderBusySheet(el); return; }
     const s = sessionFor(UI.sheet.date);
     if (UI.sheet.move) { renderMoveSheet(el, s); return; }
     el.innerHTML = '<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab"></div>' +
@@ -1010,7 +1015,8 @@
       srow('watch', 'Watch, alerts & units', (S.autoSend ? 'Auto-send on' : 'Auto-send off') + ' · ' + (IMP() ? 'miles' : 'kilometers'), ICON.strength) + '</div>';
     const H = hx();
     h += '<span class="eyebrow">RACE</span><div class="sgroup"><button class="srow" data-action="race-open-setup"><span class="so-icon">' + ICON.flag + '</span><span class="grow"><b>HYROX race</b><span class="muted small">' + esc(H.on && H.date ? (H.event || 'HYROX') + ' · ' + fmtDate(H.date) + ' · ' + HX.div(H).label : 'Off · set a race date to train for it') + '</span></span>' + ICON.chev + '</button></div>';
-    h += '<span class="eyebrow">ABOUT</span><div class="sgroup">' + srow('backup', 'Backup', S.lastBackup ? 'Last saved ' + timeAgo(S.lastBackup) : 'Never saved', ICON.download) + srow('about', 'About Pace', 'Credits, your data, reset', ICON.info) + '</div>';
+    h += '<span class="eyebrow">KEEP IT RUNNING</span><div class="sgroup">' + srow('check', 'Check my setup', checkSummary(), ICON.check) + srow('auto', 'Morning updates', autoStatus(), ICON.watch) + srow('backup', 'Backup', S.lastBackup ? 'Last saved ' + timeAgo(S.lastBackup) : 'Never saved', ICON.download) + '</div>';
+    h += '<span class="eyebrow">ABOUT</span><div class="sgroup">' + srow('about', 'About Pace', 'Credits, your data, reset', ICON.info) + '</div>';
     return h;
   }
   function viewSettingsSub() {
@@ -1064,6 +1070,8 @@
         '<section class="card"><span class="eyebrow">UNITS</span><div class="seg" role="group" aria-label="Units"><button aria-pressed="' + IMP() + '" data-action="units" data-u="imperial">Miles · feet</button><button aria-pressed="' + !IMP() + '" data-action="units" data-u="metric">Kilometers · meters</button></div></section>' +
         '<section class="card flat"><span class="eyebrow">HOW ALERTS WORK</span><div class="kv"><b>Step changes</b><span class="muted small">The fenix beeps, buzzes and shows the next step with its target.</span></div><div class="kv"><b>Out-of-zone alerts</b><span class="muted small">Every run, ride and hike step carries a heart rate zone, so the watch alerts when you leave it.</span></div><div class="kv"><b>Beep or vibrate</b><span class="muted small">Set on the watch: hold MENU → Activities & Apps → Run (or Bike) → Settings → Alerts / Tones.</span></div></section>';
     }
+    if (UI.sub === 'auto') return viewAuto(back);
+    if (UI.sub === 'check') return viewCheck(back);
     if (UI.sub === 'backup') {
       const what = backupCounts(S);
       return header('Backup', S.lastBackup ? 'Last saved ' + timeAgo(S.lastBackup) : 'Never saved', back) +
@@ -1351,6 +1359,7 @@
 /*__LEARN__*/
 /*__CARE__*/
 /*__TIMER__*/
+/*__CHECK__*/
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]');
     if (!el || el.disabled) return;
@@ -1369,6 +1378,8 @@
     if (el.dataset.restore) { const f = el.files && el.files[0]; el.value = ''; if (f) restoreBackup(f); return; }
     if (gymField(el)) return;
     if (pairField(el)) return;
+    if (kitField(el)) return;
+    if (checkField(el)) return;
     if (raceField(el)) return;
     if (el.dataset.setting) {
       const k = el.dataset.setting, was = S[k];
@@ -1377,6 +1388,7 @@
       if ((k === 'age' || k === 'maxHr') && was !== S[k]) S.zonesSince = today();
       if (k === 'apiKey' && S.apiKey && !S.planStart) S.planStart = C.mondayOf(today());
       saveSettings();
+      if (k === 'auto') { S.autoWas = true; saveSettings(); pushState(true).then(ok => { if (ok && S.auto) toast('Morning updates are on. The first run comes tomorrow morning, once the key is on GitHub.'); render(); }); }
       if ((k === 'apiKey' || k === 'athleteId') && was !== S[k]) { D = EMPTY(); loadCache(); render(); loadAll({ skipAuto: true }); return; }
       render();
     } else if (el.dataset.schedule) { S.schedule[el.dataset.schedule] = el.value; saveSettings(); render(); }

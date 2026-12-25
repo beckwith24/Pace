@@ -106,8 +106,9 @@
         '<div class="split" role="img" aria-label="Estimated time by part"><div style="flex:' + runT + ';background:' + SEG_COLORS.run + '"></div><div style="flex:' + stT + ';background:' + SEG_COLORS.station + '"></div><div style="flex:' + est.rox + ';background:' + SEG_COLORS.rox + '"></div></div>' +
         '<div class="lg"><span><i class="sq" style="background:' + SEG_COLORS.run + '"></i>Runs ' + clock(runT) + ' (' + clock(est.runKm) + '/km)</span><span><i class="sq" style="background:' + SEG_COLORS.station + '"></i>Stations ' + clock(stT) + '</span><span><i class="sq" style="background:' + SEG_COLORS.rox + '"></i>Roxzone ' + clock(est.rox) + '</span></div>' +
         '<div class="small muted">Likely between ' + clock(est.lo) + ' and ' + clock(est.hi) + '. Running from your ' + esc(est.runSrc) + (est.fromSims.length ? ', ' + est.fromSims.length + ' stations from real splits' : '') + '.</div>' +
-        '<details><summary>How this is estimated</summary><p class="small muted">' + ({ result: 'Running pace comes from your ' + est.runSrc + '.', '5k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '12' : '15') + '% slower than 5 km pace once stations are in your legs.', '1k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '27' : '30') + '% slower than an all-out kilometer.', runs: 'Pace guesses your 5 km speed from heart rate on recent easy runs, so this is rough. A 5 km test or a simulation makes it much better.' }[est.src]) + ' ' +
-        (est.fromSims.length ? 'From simulations or races: ' + esc(est.fromSims.join(', ')) + '. ' : '') + (est.used.length ? 'From tests: ' + esc(est.used.join(', ')) + ', with 10% added for race fatigue' + (HX.isDoubles(h) ? ' and shared with your partner' : '') + '. ' : '') + 'Everything else comes from typical splits. Home swaps never count as station times.</p></details>' + estChart(h) + '</section>';
+        teamPace(h, est) + guessLine(h) +
+        '<details><summary>How this is estimated</summary><p class="small muted">' + ({ result: 'Running pace comes from your ' + est.runSrc + '.', '5k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '12' : '15') + '% slower than 5 km pace once stations are in your legs.', '1k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '27' : '30') + '% slower than an all-out kilometer.', runs: 'Pace guesses your 5 km speed from heart rate on recent easy runs, so this is rough. A 5 km test or a simulation makes it much better.', mate: 'Running pace comes from your partner\'s 5 km time until you have one of your own.' }[est.src]) + ' ' +
+        (est.fromSims.length ? 'From simulations or races: ' + esc(est.fromSims.join(', ')) + '. ' : '') + (est.mateUsed.length ? 'Blended with your partner\'s tests by who does how much: ' + esc(est.mateUsed.join(', ')) + '. ' : '') + (est.used.length ? 'From tests: ' + esc(est.used.join(', ')) + ', with 10% added for race fatigue' + (HX.isDoubles(h) ? ' and shared with your partner' : '') + '. ' : '') + 'Everything else comes from typical splits. Home swaps never count as station times.</p></details>' + estChart(h) + '</section>';
     } else {
       o += '<section class="card note-card">' + ICON.info + '<span>After three easy runs with heart rate, Pace estimates your finish here. For a sharper number sooner, log a 5 km time under Stations.</span></section>';
     }
@@ -123,6 +124,20 @@
     return o;
   }
 
+  function teamPace(h, est) {
+    if (!HX.isDoubles(h)) return '';
+    const p = est.pace, other = esc(h.partner || 'your partner'), Other = esc(h.partner || 'Your partner');
+    if (!p.mate) return '<div class="why">' + ICON.info + '<span>This assumes ' + other + ' runs as fast as you. You run together, so the slower runner sets the pace. <button class="link" data-action="race-tab" data-tab="stations">Add their 5 km time</button></span></div>';
+    if (p.limiter === 'mate') return '<div class="why">' + ICON.info + '<span>' + Other + ' sets the running pace: ' + clock(p.mate) + '/km. You could run ' + clock(p.me) + ', so you can take more of the stations.</span></div>';
+    if (p.limiter === 'me') return '<div class="why">' + ICON.info + '<span>You set the running pace: ' + clock(p.me) + '/km. ' + Other + ' could run ' + clock(p.mate) + ', so they can take more of the stations.</span></div>';
+    return p.limiter === 'even' ? '<div class="small muted">You and ' + other + ' are matched on the runs.</div>' : '';
+  }
+  function guessLine(h) {
+    const g = HX.guessed(h, today());
+    if (!g.length) return '';
+    const names = g.map(i => HX.STATIONS[i].name), gymOnly = g.filter(i => [0, 1, 2, 4].includes(i));
+    return '<div class="small muted">Still on typical times: ' + esc(names.join(', ')) + '.' + (gymOnly.length && missingKit() ? ' One gym visit covers the SkiErg, sleds and rower: test them, or do a simulation there.' : '') + '</div>';
+  }
   function estChart(h) {
     const log = h.estLog.filter(x => x && x.sec > 0);
     if (log.length < 2) return '';
@@ -164,12 +179,22 @@
   }
 
   /* ----- stations & benchmarks ----- */
-  function benchRow(bm, h) {
-    const hist = h.benchmarks.filter(b => b.key === bm.key).sort((a, b) => (a.date < b.date ? 1 : -1));
-    const last = hist[0], prev = hist[1];
+  function benchRow(bm, h, mate) {
+    const hist = mate ? [] : h.benchmarks.filter(b => b.key === bm.key).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const last = mate ? h.mate.bench[bm.key] : hist[0], prev = hist[1];
     const delta = last && prev ? last.sec - prev.sec : null;
-    return '<div class="bench"><div class="grow"><b>' + esc(bm.label) + '</b><span class="muted small">' + (last ? clock(last.sec) + ' on ' + esc(fmtDate(last.date)) + (delta != null ? ' · <span class="delta ' + (delta <= 0 ? 'up' : 'down') + '">' + signed(delta) + '</span>' : '') : esc(bm.hint)) + '</span></div>' +
-      '<input type="text" inputmode="numeric" placeholder="m:ss" data-bench="' + bm.key + '" aria-label="' + esc(bm.label) + ' time"><button class="mini wide" data-action="bench-save" data-key="' + bm.key + '">Save</button></div>';
+    return '<div class="bench"><div class="grow"><b>' + esc(bm.label) + '</b><span class="muted small">' + (last ? clock(last.sec) + (last.date ? ' on ' + esc(fmtDate(last.date)) : '') + (delta != null ? ' · <span class="delta ' + (delta <= 0 ? 'up' : 'down') + '">' + signed(delta) + '</span>' : '') : esc(bm.hint)) + '</span></div>' +
+      '<input type="text" inputmode="numeric" placeholder="m:ss" data-bench="' + bm.key + '"' + (mate ? ' data-who="mate"' : '') + ' aria-label="' + esc((mate ? 'Partner, ' : '') + bm.label) + ' time"><button class="mini wide" data-action="bench-save" data-key="' + bm.key + '"' + (mate ? ' data-who="mate"' : '') + '>Save</button></div>';
+  }
+  function benchCards(h) {
+    const home = HX.BENCH.filter(b => !b.gym), gym = HX.BENCH.filter(b => b.gym), other = h.partner || 'Your partner';
+    let o = '<span class="eyebrow" id="bench">YOUR TEST TIMES</span><section class="card flat">' + home.map(b => benchRow(b, h)).join('') +
+      '<details' + (gym.some(b => h.benchmarks.some(x => x.key === b.key)) || !missingKit() ? ' open' : '') + '><summary>At a gym: SkiErg, sleds and rower</summary>' + gym.map(b => benchRow(b, h)).join('') + '</details>' +
+      '<div class="tiny">Fresh, solo tests at race weight. Redo them every 4–6 weeks; the estimate on Overview updates as you log.</div></section>';
+    if (HX.isDoubles(h)) o += '<span class="eyebrow">' + esc(other.toUpperCase()) + '\'S TEST TIMES</span><section class="card flat">' + HX.BENCH.filter(b => b.key === '5k' || (b.station != null && !b.gym)).map(b => benchRow(b, h, true)).join('') +
+      '<details' + (gym.some(b => h.mate.bench[b.key]) ? ' open' : '') + '><summary>At a gym: SkiErg, sleds and rower</summary>' + gym.map(b => benchRow(b, h, true)).join('') + '</details>' +
+      '<div class="tiny">You run every kilometer together, so the slower 5 km sets the team\'s pace. If ' + esc(other) + ' uses Pace too, their share link brings these in for you.</div></section>';
+    return o;
   }
   function raceStationsView(h) {
     const p = HX.plan(h), dv = HX.div(h), dbl = dv.doubles;
@@ -183,17 +208,17 @@
         (dbl ? '<div class="kv"><b>Your split</b><span class="muted small">' + esc(pairCue(h, i)) + '</span></div>' : '') +
         (!task.real ? '<div class="kv"><b>Training at home</b><span class="muted small">' + esc(task.label.replace(/ \(.*\)$/, '')) + (task.note ? ': ' + esc(task.note) : '') + '</span></div>' : '') + '</section>';
     }).join('');
-    o += '<span class="eyebrow" id="bench">BENCHMARKS</span><section class="card flat">' + HX.BENCH.filter(b => !(b.key === 'ski' && !h.equip.ski) && !(b.key === 'row' && !h.equip.row)).map(b => benchRow(b, h)).join('') +
-      '<div class="tiny">Fresh, solo tests. Redo them every 4–6 weeks; the estimate on Overview updates as you log.</div></section>';
+    o += benchCards(h);
     return o;
   }
 
   /* ----- results ----- */
+  const atGym = r => (r.gym != null ? !!r.gym : !!(S.kit && r.date && S.kit[r.date]));
   function planFor(r, h) {
     const p = HX.plan(h);
     if (r.kind === 'race') return p;
     const k = (r.pct || 100) / 100, stK = HX.simScale(r, h); // a solo sim covers your share of each station
-    const swap = HX.swapsOf(r, h); // home swaps are timed, so their plan is the timer itself
+    const swap = Array.isArray(r.swaps) ? r.swaps : HX.swapsOf(r, atGym(r) ? HX.withKit(h) : h); // home swaps are timed, so their plan is the timer itself
     return { runs: p.runs.map(x => Math.round(x * k)), st: p.st.map((x, i) => (swap.includes(i) ? HX.stationTask(h, i, HX.share(h) * k).sec : Math.round(x * stK))), rox: p.rox.map(x => Math.round(x * k)) };
   }
   async function fetchLaps(id) {
@@ -224,12 +249,12 @@
   }
   function importPanel(h, A) {
     if (A.laps) {
-      const sp = HX.lapsToSplits(A.laps, h.roxLaps, planFor({ kind: A.kind || 'sim', pct: A.pct || 100 }, h));
+      const sp = HX.lapsToSplits(A.laps, h.roxLaps, planFor({ kind: A.kind || 'sim', pct: A.pct || 100, gym: A.gym, date: A.date }, h));
       if (sp.error) {
         UI.race.pending = null;
         return '<section class="card warn-card"><b>Those laps don\'t match a race</b><span class="muted small">' + esc(sp.error) + ' Check that Intervals.icu shows the activity split by your watch laps, or type the splits in.</span><div class="tiny">Laps found: ' + A.laps.map(clock).join(', ') + '</div><button class="btn" data-action="res-manual-from">Type them in instead</button></section>';
       }
-      UI.race.pending = Object.assign({ id: 'r' + Date.now(), date: A.date, name: A.name, kind: A.kind || 'sim', pct: A.pct || 100, source: 'intervals', activityId: A.id }, sp);
+      UI.race.pending = Object.assign({ id: 'r' + Date.now(), date: A.date, name: A.name, kind: A.kind || 'sim', pct: A.pct || 100, gym: A.gym, source: 'intervals', activityId: A.id }, sp);
       const r = UI.race.pending, isEst = k => sp.est.includes(k);
       const cell = (sec, key) => '<td class="num' + (isEst(key) ? ' est' : '') + '">' + (isEst(key) ? '~' : '') + clock(sec) + '</td>';
       return '<section class="card"><span class="eyebrow">FOUND ' + A.laps.length + ' LAPS</span><b>' + esc(A.name) + '</b><span class="muted small">' + esc(fmtDate(A.date)) + ' · ' + clock(HX.resultTotal(r)) + '</span>' +
@@ -245,7 +270,8 @@
   }
   function kindPctFields(r) {
     return '<div class="grid2"><label class="field"><span>Type</span><select data-res="kind"><option value="sim"' + (r.kind !== 'race' ? ' selected' : '') + '>Simulation</option><option value="race"' + (r.kind === 'race' ? ' selected' : '') + '>Race</option></select></label>' +
-      '<label class="field"><span>Distance</span><select data-res="pct"' + (r.kind === 'race' ? ' disabled' : '') + '>' + [25, 50, 75, 100].map(v => '<option value="' + v + '"' + (Number(r.pct) === v ? ' selected' : '') + '>' + v + '%</option>').join('') + '</select></label></div>';
+      '<label class="field"><span>Distance</span><select data-res="pct"' + (r.kind === 'race' ? ' disabled' : '') + '>' + [25, 50, 75, 100].map(v => '<option value="' + v + '"' + (Number(r.pct) === v ? ' selected' : '') + '>' + v + '%</option>').join('') + '</select></label></div>' +
+      (r.kind === 'race' || !missingKit() ? '' : '<label class="toggle"><span><b>Done at a gym</b><span class="muted small">On a real SkiErg, sleds and rower, so every station time counts.</span></span><input type="checkbox" data-res="gym"' + (atGym(r) ? ' checked' : '') + '></label>');
   }
   function manualPanel(h, A) {
     const f = A.form;
@@ -320,10 +346,13 @@
       UI.detail = date; render(); goTop(); afterChange(date, 'Race rehearsal scheduled.');
     },
     'bench-save': el => {
-      const key = el.dataset.key, inp = document.querySelector('[data-bench="' + key + '"]'), sec = HX.parseClock(inp && inp.value);
+      const key = el.dataset.key, mate = el.dataset.who === 'mate', inp = document.querySelector('[data-bench="' + key + '"]' + (mate ? '[data-who="mate"]' : ':not([data-who])')), sec = HX.parseClock(inp && inp.value);
       if (!sec) { toast('Type the time as m:ss, for example 24:30.', true); return; }
-      const h = hx(); h.benchmarks.push({ key, sec, date: today() }); setHx({ benchmarks: h.benchmarks }); render();
-      toast('Saved ' + (HX.BENCH.find(b => b.key === key) || {}).label + ': ' + clock(sec) + '.');
+      const h = hx(), label = (HX.BENCH.find(b => b.key === key) || {}).label;
+      if (mate) setHx({ mate: { bench: Object.assign({}, h.mate.bench, { [key]: { sec, date: today() } }) } });
+      else { h.benchmarks.push({ key, sec, date: today() }); setHx({ benchmarks: h.benchmarks }); }
+      logEstimate(); render();
+      toast('Saved ' + (mate ? (h.partner || 'partner') + '\'s ' : '') + label + ': ' + clock(sec) + '.');
     },
     'res-add': el => { const m = el.dataset.mode; UI.race.add = UI.race.add && UI.race.add.mode === m ? null : (m === 'manual' ? { mode: m, form: emptyForm(hx()) } : { mode: m }); render(); },
     'res-import': async el => {
@@ -346,14 +375,14 @@
     },
     'res-save-pending': () => {
       const r = UI.race.pending; if (!r) return;
-      const h = hx(); r.swaps = HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.pending = null; UI.race.res = r.id; render(); goTop();
+      const h = hx(); r.swaps = atGym(r) ? [] : HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.pending = null; UI.race.res = r.id; render(); goTop();
     },
     'res-save-manual': () => {
       const f = UI.race.add.form, runs = f.runs.map(HX.parseClock), st = f.st.map(HX.parseClock);
       if (runs.some(x => !x) || st.some(x => !x)) { toast('Fill in all 8 runs and 8 stations as m:ss.', true); return; }
       const rox = HX.parseClock(f.roxTotal);
       const r = { id: 'r' + Date.now(), date: f.date || today(), name: f.name || (f.kind === 'race' ? 'HYROX race' : 'HYROX simulation'), kind: f.kind, pct: f.kind === 'race' ? 100 : Number(f.pct) || 100, runs, st, rox: null, roxTotal: rox || 0, roxIncluded: !rox && f.kind !== 'race', source: 'manual' };
-      const h = hx(); r.swaps = HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.res = r.id; render(); goTop();
+      const h = hx(); r.swaps = atGym(r) ? [] : HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.res = r.id; render(); goTop();
     },
     'res-open': el => { UI.view = 'race'; UI.race.tab = 'results'; UI.race.res = el.dataset.id; UI.detail = null; render(); goTop(); },
     'res-close': () => { UI.race.res = null; render(); },
@@ -379,6 +408,7 @@
     if (el.dataset.res && UI.race.add) {
       const k = el.dataset.res, tgt = UI.race.add.form || UI.race.pending;
       if (!tgt) return true;
+      if (k === 'gym') { tgt.gym = el.checked; if (!UI.race.add.form) UI.race.add.gym = el.checked; render(); return true; }
       if (k === 'runs' || k === 'st') tgt[k][Number(el.dataset.i)] = el.value.trim();
       else if (k === 'pct') tgt.pct = Number(el.value);
       else tgt[k] = el.value;

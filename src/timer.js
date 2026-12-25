@@ -18,6 +18,20 @@
       return o;
     });
   }
+  /* Your race setup as it applies on a given day: a gym day has every station for real. */
+  const hxFor = d => (S.kit && S.kit[d] ? HX.withKit(hx()) : hx());
+  const missingKit = () => { const e = hx().equip; return !e.ski || !e.row || !e.sled; };
+  function kitToggle(s) {
+    if (!s.hyrox || !s.sport || s.race || s.done || s.date < today() || !missingKit()) return '';
+    const key = s.from || s.date;
+    return '<label class="toggle card kit"><span><b>At a gym for this one</b><span class="muted small">Real SkiErg, sleds and rower instead of home swaps. Every station ends on the lap button, and the times count toward your finish estimate.</span></span><input type="checkbox" data-kit="' + key + '"' + (S.kit[key] ? ' checked' : '') + '></label>';
+  }
+  function kitField(el) {
+    if (!el.dataset.kit) return false;
+    S.kit = Object.assign({}, S.kit); if (el.checked) S.kit[el.dataset.kit] = true; else delete S.kit[el.dataset.kit];
+    saveSettings(); render(); afterChange(UI.detail || el.dataset.kit, el.checked ? 'Set for a gym day.' : 'Back to your home equipment.');
+    return true;
+  }
   const T = () => S.timer;
   const cum = (t, n) => (n < 0 ? 0 : (t.marks[n] - t.t0) / 1000);
   /* Where you stand right now. Late only counts once a segment runs past its target. */
@@ -75,7 +89,7 @@
   }
   function newTimer(kind, pct) {
     const h = hx();
-    S.timer = { id: 'r' + Date.now(), kind, pct: kind === 'race' ? 100 : pct, name: kind === 'race' ? (h.event || 'HYROX race') : 'HYROX simulation · ' + pct + '%', date: today(), segs: timerSegs(h, kind, kind === 'race' ? 100 : pct), t0: 0, marks: [] };
+    S.timer = { id: 'r' + Date.now(), kind, pct: kind === 'race' ? 100 : pct, name: kind === 'race' ? (h.event || 'HYROX race') : 'HYROX simulation · ' + pct + '%', date: today(), segs: timerSegs(hxFor(today()), kind, kind === 'race' ? 100 : pct), t0: 0, marks: [] };
     saveSettings();
   }
   function finishTimer() {
@@ -113,8 +127,10 @@
         '<div class="pair-bar" role="img" aria-label="' + esc('You ' + q.mine + u + ', ' + other + ' ' + q.theirs + u) + '">' + q.seq.map(x => '<i style="flex:' + x[1] + ';background:' + PAIR_COL[x[0]] + '"></i>').join('') + '</div>' +
         (open ? '<div class="pair-edit"><div class="seg" role="group" aria-label="Who starts">' + ['me', 'them'].map(w => '<button aria-selected="' + (c.first === w) + '" data-action="pair-first" data-k="' + s.key + '" data-w="' + w + '">' + esc(w === 'me' ? 'You start' : other + ' starts') + '</button>').join('') + '</div><div class="grid2">' + sel('me') + sel('them') + '</div><div class="tiny">' + q.swaps + (q.swaps === 1 ? ' swap. ' : ' swaps. ') + esc(TIPS[s.key].dbl) + '</div></div>' : '') + '</div>';
     }).join('');
-    return '<section class="card"><span class="eyebrow">WHO DOES WHAT</span><div class="lg"><span><i class="sq" style="background:' + PAIR_COL.me + '"></i>You</span><span><i class="sq" style="background:' + PAIR_COL.them + '"></i>' + esc(other) + '</span><span class="muted">% is your share</span></div>' + rows +
-      '<button class="btn" data-action="share-plan">' + ICON.share + ' Share the plan with ' + esc(h.partner || 'your partner') + '</button><div class="tiny">They get the race, goal, splits and who does what. None of your health data is in the link.</div></section>';
+    const sg = HX.suggestPair(h), who = f => (f === 'me' ? 'you\'re' : esc(other) + ' is');
+    const hint = sg.notes.length ? '<div class="why">' + ICON.info + '<span>From your test times: ' + sg.notes.map(n => who(n.fast) + ' ' + n.pct + '% faster at ' + esc(n.name.toLowerCase())).join(', ') + '.</span></div>' + (sg.differs ? '<button class="btn small-btn" data-action="pair-suggest">Use the suggested splits</button>' : '') : '';
+    return '<section class="card"><span class="eyebrow">WHO DOES WHAT</span><div class="lg"><span><i class="sq" style="background:' + PAIR_COL.me + '"></i>You</span><span><i class="sq" style="background:' + PAIR_COL.them + '"></i>' + esc(other) + '</span><span class="muted">% is your share</span></div>' + hint + rows +
+      '<button class="btn" data-action="share-plan">' + ICON.share + ' Share the plan with ' + esc(h.partner || 'your partner') + '</button><div class="tiny">They get the race, goal, splits, who does what and your test times. No health data. Ask for their link back and Pace uses their times too.</div></section>';
   }
   const b64 = s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64 = s => decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/'))));
@@ -125,13 +141,15 @@
     try { return HX.readShare(JSON.parse(unb64(m[1]))); } catch (e) { return null; }
   }
   function viewInvite() {
-    const v = UI.invite, d = HX.DIVS[v.division], alone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches), mine = hx();
+    const v = UI.invite, d = HX.DIVS[v.division], alone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches), mine = hx(), nb = Object.keys(v.bench || {}).length, same = mine.on && mine.date === v.date && mine.division === v.division;
     return header(v.partner ? v.partner + '\'s race plan' : 'A race plan for you', 'Shared from Pace', { noChip: true }) +
       '<section class="card"><div class="kv"><b>Race</b><span>' + esc(v.event || 'HYROX') + '</span></div><div class="kv"><b>Date</b><span>' + esc(fmtDate(v.date, 'long')) + '</span></div><div class="kv"><b>Division</b><span>' + esc(d.label) + '</span></div><div class="kv"><b>Goal</b><span>' + clock(v.goal) + '</span></div></section>' +
       (alone ? '' : '<section class="card note-card">' + ICON.info + '<span class="small">On iPhone, add Pace to your Home Screen first (Share, then Add to Home Screen) and open it there. If the plan isn\'t waiting, open the Race tab and paste this link.</span></section>') +
-      (mine.on && mine.date ? '<section class="card warn-card"><span class="small">This replaces your current race, ' + esc(mine.event || 'HYROX') + ' on ' + esc(fmtDate(mine.date)) + '. Your results and benchmarks stay.</span></section>' : '') +
-      '<button class="btn primary" data-action="invite-use">Use this race plan</button><button class="btn ghost" data-action="invite-no">No thanks</button>';
+      (mine.on && mine.date && !same ? '<section class="card warn-card"><span class="small">This replaces your current race, ' + esc(mine.event || 'HYROX') + ' on ' + esc(fmtDate(mine.date)) + '. Your results and benchmarks stay.</span></section>' : '') +
+      (same && nb ? '<button class="btn primary" data-action="invite-times">Add ' + esc(v.partner || 'their') + (v.partner ? '\'s' : '') + ' ' + nb + ' test time' + (nb > 1 ? 's' : '') + '</button>' : '') +
+      '<button class="btn' + (same && nb ? '' : ' primary') + '" data-action="invite-use">Use this race plan</button><button class="btn ghost" data-action="invite-no">No thanks</button>';
   }
+  function takeTimes(v) { const h = hx(), b = Object.assign({}, h.mate.bench); Object.keys(v.bench || {}).forEach(k => { b[k] = { sec: v.bench[k], date: today() }; }); setHx({ mate: { bench: b } }); }
   const clearHash = () => { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* fine */ } };
   Object.assign(ACTIONS, {
     'pair-open': el => { UI.race.pair = UI.race.pair === el.dataset.k ? null : el.dataset.k; render(); },
@@ -143,9 +161,12 @@
     },
     'invite-use': () => {
       const v = UI.invite, was = hx();
+      takeTimes(v);
       setHx({ event: v.event, date: v.date, division: v.division, goal: v.goal, custom: v.custom, pair: v.pair || was.pair, partner: v.partner || was.partner });
       UI.invite = null; clearHash(); UI.view = 'race'; UI.race.setup = true; render(); goTop(); toast('Race plan loaded. Check your equipment, then start.');
     },
+    'invite-times': () => { const v = UI.invite; takeTimes(v); if (v.partner) setHx({ partner: v.partner }); UI.invite = null; clearHash(); UI.view = 'race'; UI.race.tab = 'overview'; render(); goTop(); toast('Added. Your estimate now uses both of you.'); },
+    'pair-suggest': () => { setHx({ pair: HX.suggestPair(hx()).pair }); render(); toast('Splits updated.'); },
     'invite-no': () => { UI.invite = null; clearHash(); render(); goTop(); },
     'paste-plan': () => { const el = document.querySelector('[data-paste]'), v = parseShare(el && el.value); if (!v) { toast('That isn\'t a Pace race link.', true); return; } UI.invite = v; render(); goTop(); },
   });

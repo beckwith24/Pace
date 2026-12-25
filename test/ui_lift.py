@@ -40,7 +40,8 @@ with sync_playwright() as p:
     page.goto(URL)
     page.wait_for_timeout(600)
     shoot(page, "20_today_lift")
-    page.click("button.btn.primary >> text=View steps")
+    page.click("nav [data-view=plan]")  # the Today button starts gym mode now, so open the day from the plan
+    page.click(".li[data-date='2026-10-26']")
     page.wait_for_timeout(1500)
     page.click("details:has-text('How to do it') >> nth=0")
     shoot(page, "21_lift_detail")

@@ -438,6 +438,16 @@ body.gym-on nav{display:none}
 .pair-edit{display:flex;flex-direction:column;gap:10px;padding:12px 0 8px}
 .rc-name small{display:block;font-weight:500;font-size:12px;color:#5A6472}
 
+/* setup check, gym day, busy week */
+.chk{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--hair)}
+.chk:last-child{border-bottom:0}
+.chk svg{flex-shrink:0;margin-top:2px;color:var(--muted)}
+.chk.ok svg{color:var(--good)} .chk.warn svg{color:var(--amber)} .chk.fail svg{color:var(--red)}
+.chk .grow{display:flex;flex-direction:column;gap:2px}
+.toggle.card.kit{flex-direction:row;align-items:center;outline:1px solid var(--line)}
+.chips.wrap{flex-wrap:wrap}
+ol.how b{color:var(--text)}
+
 /* nav + toast */
 nav{position:fixed;left:0;right:0;bottom:0;background:rgba(11,14,19,.96);border-top:1px solid var(--hair);padding:6px 4px calc(env(safe-area-inset-bottom) + 4px);display:grid;grid-template-columns:repeat(6,minmax(0,1fr));-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);z-index:10}
 nav button{height:54px;border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--muted);font-size:10.5px;font-weight:600;padding:0}
@@ -1210,7 +1220,7 @@ function planDays(settings, from, n, ctx) {
       s.summary = summarize(s);
       s.notes = (s.notes || []).filter(n => n.indexOf('You edited') !== 0 && n.indexOf('You changed') !== 0);
       if (s.movedTo) s.notes = ['Moved to ' + niceDay(s.movedTo) + '.'];
-      else s.notes.unshift(s.sport ? 'You changed this workout, so readiness changes leave it alone.' : 'You made this a rest day.');
+      else s.notes.unshift(s.sport ? 'You changed this workout, so readiness changes leave it alone.' : s.busy ? 'Skipped for your busy week.' : 'You made this a rest day.');
       if (HOOKS.health) s = HOOKS.health(s, date, today, settings);
     } else {
       s = buildSession(sched[DAY_KEYS[dayIndex(date)]], date, settings, { state });
@@ -1242,7 +1252,7 @@ function planNotes(days) {
     else if (w.grew && !w.deload && !w.note) notes.push({ tone: 'good', text: 'Endurance time grows about 8% this week, under the 10% cap.' });
   }
   const eased = days.filter(d => d.health);
-  if (eased.length) notes.unshift({ tone: 'warn', text: eased.some(d => d.health === 'sick') ? 'Training is paused while you\'re sick. It comes back gradually once you mark yourself better.' : eased.some(d => d.health === 'ramp') ? 'Easing back in after being sick, so ' + eased.length + ' day' + (eased.length > 1 ? 's are' : ' is') + ' lighter.' : eased.length + ' lighter day' + (eased.length > 1 ? 's' : '') + ' so you can recover.' });
+  if (eased.length) notes.unshift({ tone: 'warn', text: eased.some(d => d.health === 'sick') ? 'Training is paused while you\'re sick. It comes back gradually once you mark yourself better.' : eased.some(d => d.health === 'hurt') ? eased.filter(d => d.health === 'hurt').length + (eased.filter(d => d.health === 'hurt').length > 1 ? ' days are' : ' day is') + ' changed to work around what hurts.' : eased.some(d => /^Back to (running|lifting)/.test((d.notes || [])[0] || '')) ? 'Coming back from an injury, so ' + eased.length + ' day' + (eased.length > 1 ? 's are' : ' is') + ' short and easy.' : eased.some(d => d.health === 'ramp') ? 'Easing back in after being sick, so ' + eased.length + ' day' + (eased.length > 1 ? 's are' : ' is') + ' lighter.' : eased.length + ' lighter day' + (eased.length > 1 ? 's' : '') + ' so you can recover.' });
   const missed = days.filter(d => d.status === 'missed');
   if (missed.length) notes.push({ tone: 'info', text: missed.length + ' missed session' + (missed.length > 1 ? 's' : '') + ' this week. Open one to move it to another day, or let it go.' });
   return notes;
@@ -1309,6 +1319,34 @@ function icuText(session) {
   return parts.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 function externalId(date) { return 'pace-' + date; }
+/* What the watch calendar should hold for these days, which old Pace workouts to
+   remove, and whether a workout already on the calendar is the same. Shared by the
+   app and the scheduled morning update. */
+function weekEvents(days) { return days.filter(d => d.type !== 'rest' && d.sport).map(toEvent); }
+function staleEvents(existing, events) {
+  const keep = new Set(events.map(e => e.external_id));
+  return (existing || []).filter(e => /^pace-\d{4}-\d\d-\d\d$/.test(e.external_id || '') && !keep.has(e.external_id));
+}
+function sameEvent(a, b) {
+  const norm = t => String(t || '').replace(/\r/g, '').split('\n').map(l => l.trim()).join('\n').trim();
+  return !!a && !!b && a.name === b.name && a.type === b.type && norm(a.description) === norm(b.description);
+}
+/* A short fingerprint of what a workout says, so the morning update can tell "I already sent exactly this". */
+function eventSig(e) {
+  const t = [e.name, e.type, e.start_date_local, String(e.description || '').replace(/\s+/g, ' ').trim()].join('|');
+  let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+/* Everything the planner needs, without keys, logs or results, so the morning update can rebuild the plan. */
+const SNAP_DROP = ['apiKey', 'gym', 'timer', 'nudges', 'lastBackup', 'backupSnooze', 'lastSent', 'letGo', 'checks', 'lastCheck', 'gymSound', 'auto', 'autoWas', 'autoErr'];
+function snapshot(S, today, tz, gymDates) {
+  const o = {}, from = addDays(today, -1);
+  Object.keys(S).forEach(k => { if (!SNAP_DROP.includes(k)) o[k] = S[k]; });
+  o.overrides = {}; Object.keys(S.overrides || {}).forEach(d => { if (d >= from) o.overrides[d] = S.overrides[d]; });
+  if (S.hyrox) { o.hyrox = Object.assign({}, S.hyrox); ['results', 'benchmarks', 'estLog', 'mate', 'pair', 'me', 'partner'].forEach(k => delete o.hyrox[k]); }
+  o.gymDates = (gymDates || []).filter(d => d >= addDays(today, -100));
+  return { v: 1, tz: tz || 'UTC', plan: o };
+}
 function toEvent(session) {
   const ev = {
     category: 'WORKOUT',
@@ -1325,7 +1363,7 @@ function toEvent(session) {
 const PaceCore = {
   Z_COLORS, Z_NAMES, Z_USES, PZ_NAMES, PZ_RANGES, SPORT_CATS, SESSION_TYPES, TYPE_GROUPS, DAY_KEYS, DAY_SHORT, DEFAULT_SCHEDULE, LIFTS, BUNDLED_EX,
   ymd, parseYmd, addDays, daysBetween, mondayOf, dayIndex, dateRange,
-  CFG, RACE_ZONE, estMaxHr, maxHrFor, hrProfile, zoneBounds, zoneTops, zoneRanges, pzLevel, fmtDur, fmtMin, fmtClock, fmtHours, icuDur, zoneLabel, zoneBpm, pwLabel, pwWatts, rpmLabel, targetLabel,
+  CFG, RACE_ZONE, weekEvents, staleEvents, sameEvent, eventSig, snapshot, estMaxHr, maxHrFor, hrProfile, zoneBounds, zoneTops, zoneRanges, pzLevel, fmtDur, fmtMin, fmtClock, fmtHours, icuDur, zoneLabel, zoneBpm, pwLabel, pwWatts, rpmLabel, targetLabel,
   exImage, catOf, kindOf, stepLevel, totalSec, flatSteps, eachStep, intensitySplit, zoneTime, usesPower, isHard, summarize, liftLabel, liftBlocks, safeLabel, clone,
   weekInfo, planWeek, targetFactor, volumeFactor, loadState, niceDay, buildSession, restSession, readiness, readinessSeries, rolling, mean, adapt, easyVersion, toIndoor, toOutdoor,
   activitiesByDate, isDone, planDays, planNotes, weeklyVolume, icuText, toEvent, externalId, hr, pw, HOOKS,
@@ -1385,7 +1423,7 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
   const DEFAULT_HX = {
     on: false, date: '', event: '', division: 'doubles-men', partner: '', goal: 0, roxLaps: false,
     equip: { kb: true, wb: true, sandbag: false, ski: false, row: false, sled: false, bike: true, treadmill: false },
-    custom: null, pair: null, me: '', estLog: [], benchmarks: [], results: [],
+    custom: null, pair: null, me: '', estLog: [], mate: null, benchmarks: [], results: [],
   };
   function normalize(hx) {
     const o = Object.assign({}, DEFAULT_HX, hx || {});
@@ -1395,6 +1433,7 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
     o.benchmarks = Array.isArray(o.benchmarks) ? o.benchmarks : [];
     o.results = Array.isArray(o.results) ? o.results : [];
     o.estLog = Array.isArray(o.estLog) ? o.estLog : [];
+    o.mate = o.mate && typeof o.mate === 'object' && o.mate.bench && typeof o.mate.bench === 'object' ? o.mate : { bench: {} };
     return o;
   }
 
@@ -1676,10 +1715,14 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
     return hxSession(date, 'hxRecovery', 'Run', 'Recovery jog or walk', [C.hr('Very easy', 1200, [1, 1], 'easy')], ['Only if your legs feel okay. Rest is fine too.']);
   }
 
+  /* A day at a gym: every station is the real thing, whatever you have at home. */
+  const FULL_KIT = { kb: true, wb: true, sandbag: true, ski: true, row: true, sled: true };
+  const withKit = hx => Object.assign({}, hx, { equip: Object.assign({}, hx.equip, FULL_KIT) });
+  function kitFor(settings, date) { const hx = normalize(settings.hyrox); return settings.kit && settings.kit[date] ? withKit(hx) : hx; }
   function build(type, date, settings, opts) {
     const isHx = type.indexOf('hx') === 0, quality = type === 'qualityRun' || type === 'tmQuality';
     if (!isHx && !quality) return null;
-    const hx = normalize(settings.hyrox), wi = (opts && opts.state && opts.state.wi) || C.planWeek(settings, date);
+    const hx = kitFor(settings, date), wi = (opts && opts.state && opts.state.wi) || C.planWeek(settings, date);
     if (quality) {
       if (!hx.on || !hx.date) return null;
       const p = phaseOf(date, hx);
@@ -1857,8 +1900,10 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
     { key: 'bbj', label: '80 m burpee broad jumps', hint: 'For time', station: 3 },
     { key: 'farm', label: '200 m farmers carry', hint: 'Race weight', station: 5 },
     { key: 'lunge', label: '100 m lunges', hint: '20 kg sandbag or dumbbell', station: 6 },
-    { key: 'ski', label: '1000 m SkiErg', hint: 'If you can get on one', station: 0 },
-    { key: 'row', label: '1000 m row', hint: 'If you can get on one', station: 4 },
+    { key: 'ski', label: '1000 m SkiErg', hint: 'At a gym', station: 0, gym: true },
+    { key: 'push', label: '50 m sled push', hint: 'Race weight, at a gym', station: 1, gym: true },
+    { key: 'pull', label: '50 m sled pull', hint: 'Race weight, at a gym', station: 2, gym: true },
+    { key: 'row', label: '1000 m row', hint: 'At a gym', station: 4, gym: true },
   ];
   function latestBench(hx) {
     const m = {};
@@ -1897,19 +1942,37 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
     else if (ctx.est5k) use(ctx.est5k.sec / 5 * fiveK, 'runs', 'easy runs', 0.08);
     else if (b['5k']) use(b['5k'].sec / 5 * fiveK, '5k', '5 km', 0.08);
     else if (b['1k']) use(b['1k'].sec * oneK, '1k', '1 km', 0.08);
+    // Doubles run every kilometer together, so the slower runner sets the pace.
+    const mb = dbl ? mateBench(hx) : {}, mateKm = mb['5k'] ? mb['5k'] / 5 * fiveK : mb['1k'] ? mb['1k'] * oneK : null;
+    if (!runKm && mateKm) use(mateKm, 'mate', 'partner\'s 5 km', 0.08);
     if (!runKm) return null;
+    const myKm = src === 'mate' ? null : runKm;
+    const limiter = mateKm && myKm ? (mateKm > myKm + 2 ? 'mate' : myKm > mateKm + 2 ? 'me' : 'even') : null;
+    if (mateKm && mateKm > runKm) runKm = mateKm;
     const sh = shares(hx);
     let total = runKm * 8 / sh.run; // first guess from running alone
-    const st = modelPlan(total, hx).st.slice(), used = [], fromSims = [];
+    const st = modelPlan(total, hx).st.slice(), used = [], fromSims = [], mateUsed = [], pp = dbl ? pairPlan(hx) : null;
     STATIONS.forEach((x, i) => {
       const r = recent.find(q => age(q.date) <= 75 && !swapsOf(q, hx).includes(i)), t = BENCH.find(q => q.station === i), bm = t && b[t.key];
       if (r && (!bm || r.date >= bm.date)) { st[i] = Math.round(r.st[i] / simScale(r, hx)); fromSims.push(x.name); }
       else if (bm) { st[i] = Math.round(bm.sec * 1.1 * (dbl ? 0.62 : 1)); used.push(t.label); }
+      // With your partner's test: blend the two of you by who does how much.
+      if (dbl && t && mb[t.key]) { const share = pairSeq(i, pp[x.key]).pct / 100; st[i] = Math.round(share * st[i] + (1 - share) * mb[t.key] * 1.1 * 0.62); mateUsed.push(x.name); }
     });
     const runs = FADE.map(f => Math.round(runKm * f)), rox = total * sh.rox;
     total = sum(runs) + sum(st) + rox;
     if (used.length + fromSims.length >= 4) margin = Math.max(0.02, margin - 0.01);
-    return { total: Math.round(total), lo: Math.round(total * (1 - margin)), hi: Math.round(total * (1 + margin)), margin, runKm: Math.round(runKm), runSrc, src, stations: st, rox: Math.round(rox), used, fromSims };
+    return { total: Math.round(total), lo: Math.round(total * (1 - margin)), hi: Math.round(total * (1 + margin)), margin, runKm: Math.round(runKm), runSrc, src, stations: st, rox: Math.round(rox), used, fromSims, mateUsed,
+      pace: { me: myKm ? Math.round(myKm) : null, mate: mateKm ? Math.round(mateKm) : null, limiter } };
+  }
+
+  /* Your partner's latest test times as {key: seconds}. */
+  function mateBench(hx) { const o = {}, b = (hx.mate && hx.mate.bench) || {}; Object.keys(b).forEach(k => { const v = b[k] && Number(b[k].sec); if (v > 0) o[k] = v; }); return o; }
+  /* Stations still running on typical times: no test, no real split. */
+  function guessed(hx, today) {
+    hx = normalize(hx);
+    const b = latestBench(hx), real = hx.results.filter(r => !today || (C.daysBetween(r.date, today) >= 0 && C.daysBetween(r.date, today) <= 90));
+    return STATIONS.map((s, i) => i).filter(i => { const t = BENCH.find(q => q.station === i); return !(t && b[t.key]) && !real.some(r => !swapsOf(r, hx).includes(i)); });
   }
 
   /* ---------- Doubles: who does what ----------
@@ -1931,10 +1994,28 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
     const mine = sum(seq.filter(x => x[0] === 'me').map(x => x[1]));
     return { seq, mine, theirs: total - mine, pct: Math.round(mine / total * 100), swaps: seq.length - 1 };
   }
+  /* Where both of you have a test for a station and one is 10%+ faster, that partner starts and takes the bigger share. */
+  function suggestPair(hx) {
+    hx = normalize(hx);
+    const mine = latestBench(hx), mb = mateBench(hx), cur = pairPlan(hx), out = {}, notes = [];
+    STATIONS.forEach((s, i) => {
+      const t = BENCH.find(q => q.station === i);
+      if (!t || !mine[t.key] || !mb[t.key]) return;
+      const r = mine[t.key].sec / mb[t.key], A = PAIR_AMOUNTS[s.key], j = A.indexOf(PAIR_DEFAULT[s.key]);
+      if (r > 1.1 || r < 1 / 1.1) {
+        const fast = r > 1 ? 'them' : 'me', slow = fast === 'me' ? 'them' : 'me';
+        out[s.key] = { first: fast, [fast]: A[j + 1] && A[j + 1] < s.amount ? A[j + 1] : A[j], [slow]: A[j - 1] || A[j] };
+        notes.push({ key: s.key, name: s.name, fast, pct: Math.round((1 - Math.min(r, 1 / r)) * 100) });
+      } else out[s.key] = { first: cur[s.key].first, me: PAIR_DEFAULT[s.key], them: PAIR_DEFAULT[s.key] };
+    });
+    const differs = Object.keys(out).some(k => ['first', 'me', 'them'].some(f => out[k][f] !== cur[k][f]));
+    return { pair: Object.assign({}, cur, out), notes, differs };
+  }
   /* A race plan small enough for a link. The reader checks every field, since a link can come from anyone. */
   function packShare(hx) {
     hx = normalize(hx);
-    return { v: 1, from: String(hx.me || '').slice(0, 30), event: String(hx.event || '').slice(0, 40), date: hx.date, division: hx.division, goal: hx.goal, custom: hx.custom || null, pair: isDoubles(hx) ? pairPlan(hx) : null };
+    return { v: 1, from: String(hx.me || '').slice(0, 30), event: String(hx.event || '').slice(0, 40), date: hx.date, division: hx.division, goal: hx.goal, custom: hx.custom || null, pair: isDoubles(hx) ? pairPlan(hx) : null,
+      bench: (b => { const o = {}; Object.keys(b).forEach(k => { o[k] = b[k].sec; }); return o; })(latestBench(hx)) };
   }
   function readShare(o) {
     if (!o || typeof o !== 'object' || o.v !== 1 || !/^20\d\d-\d\d-\d\d$/.test(o.date || '') || !DIVS[o.division]) return null;
@@ -1948,7 +2029,9 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
       STATIONS.forEach(s => { const x = o.pair[s.key]; if (x && typeof x === 'object') pair[s.key] = { first: flip[x.first], me: Number(x.them), them: Number(x.me) }; });
       pair = pairPlan({ pair });
     }
-    return { partner: txt(o.from, 30), event: txt(o.event, 40), date: o.date, division: o.division, goal, custom: c, pair };
+    const bench = {};
+    if (o.bench && typeof o.bench === 'object') BENCH.forEach(t => { const v = Number(o.bench[t.key]); if (Number.isFinite(v) && v >= 20 && v <= 7200) bench[t.key] = Math.round(v); });
+    return { partner: txt(o.from, 30), event: txt(o.event, 40), date: o.date, division: o.division, goal, custom: c, pair, bench };
   }
 
   /* ---------- weeks for the overview timeline ---------- */
@@ -1988,7 +2071,7 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
     normalize, div, isDoubles, share, modelPlan, plan, planTotal, fitToGoal, segments, phaseOf, weeksPlan,
     stationTask, buildStations, buildCompromised, buildSim, buildRace, build, raceDay, TEMPLATE_WEEK,
     parseClock, lapsToSplits, intervalsToLaps, resultTotal, compare, fullEquivalent, latestBench, estimate, simScale, swapsOf,
-    PAIR_AMOUNTS, pairPlan, pairSeq, packShare, readShare,
+    PAIR_AMOUNTS, pairPlan, pairSeq, packShare, readShare, suggestPair, mateBench, guessed, withKit, kitFor,
   };
   if (typeof module !== 'undefined') module.exports = PaceHyrox; else window.PaceHyrox = PaceHyrox;
 })();
@@ -2298,15 +2381,15 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
    hooked into the planner. */
 (function () {
   const C = typeof PaceCore !== 'undefined' ? PaceCore : require('./core.js');
-  const KINDS = { sick: 'Sick', cold: 'Head cold', worn: 'Worn out', recovery: 'Recovery week' };
+  const KINDS = { sick: 'Sick', cold: 'Head cold', worn: 'Worn out', recovery: 'Recovery week', hurt: 'Something hurts' };
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
   function normalize(log) {
     const ok = d => /^\d{4}-\d\d-\d\d$/.test(d || '');
-    return (Array.isArray(log) ? log : []).filter(e => e && KINDS[e.kind] && ok(e.from) && (!e.to || (ok(e.to) && e.to >= e.from))).map(e => ({ kind: e.kind, from: e.from, to: e.to || null }));
+    return (Array.isArray(log) ? log : []).filter(e => e && KINDS[e.kind] && ok(e.from) && (!e.to || (ok(e.to) && e.to >= e.from))).map(e => Object.assign({ kind: e.kind, from: e.from, to: e.to || null }, e.kind === 'hurt' ? { part: e.part === 'upper' ? 'upper' : 'legs' } : {}));
   }
   /* Easier days after an illness: about one per sick day (2 to 10), or half that for a head cold. */
-  function rampDays(e) { const n = C.daysBetween(e.from, e.to) + 1; return e.kind === 'sick' ? clamp(n, 2, 10) : e.kind === 'cold' ? clamp(Math.ceil(n / 2), 1, 4) : 0; }
+  function rampDays(e) { const n = C.daysBetween(e.from, e.to) + 1; return e.kind === 'hurt' ? (e.part === 'upper' ? clamp(Math.ceil(n / 3), 1, 4) : clamp(n, 3, 14)) : e.kind === 'sick' ? clamp(n, 2, 10) : e.kind === 'cold' ? clamp(Math.ceil(n / 2), 1, 4) : 0; }
   /* What applies on `date`: {phase:'on'|'ramp', kind, day, of, entry} or null. An open
      illness covers the coming week, and is checked again every time Pace opens. */
   function on(log, date, today) {
@@ -2334,11 +2417,53 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
     o.hard = false; o.summary = C.summarize(o);
     return o;
   }
+  /* ----- something hurts ----- */
+  const hasBike = settings => !(settings.hyrox && settings.hyrox.equip && settings.hyrox.equip.bike === false);
+  const isHard = s => !!s.hard || s.type === 'hxSim' || s.type === 'hxCompromised';
+  function toBike(s, why) {
+    const hard = isHard(s), min = clamp(Math.round(C.totalSec(s.blocks) / 300) * 5, 20, 75), reps = clamp(Math.round(min / 12), 3, 5);
+    const blocks = hard ? [C.pw('Warm up', 600, 50, 70, { ramp: true, kind: 'warm' }), { repeat: reps, label: 'Intervals', steps: [C.pw('Hard', 240, 90, 100, { kind: 'work', rpm: [85, 95] }), C.pw('Easy', 180, 50, 55, { kind: 'rec' })] }, C.pw('Cool down', 300, 50, 50, { kind: 'cool' })]
+      : [C.pw('Endurance', min * 60, 60, 70, { rpm: [85, 95] })];
+    const o = { date: s.date, type: hard ? 'zwiftQuality' : 'zwiftEasy', sport: 'VirtualRide', indoor: true, hard, name: hard ? 'Bike intervals · ' + reps + ' × 4 min' : 'Endurance spin', blocks, health: 'hurt',
+      notes: [why, 'In place of ' + s.name + '. Skip it if pedaling hurts too.'], week: s.week, held: s.held, adjusted: false };
+    o.summary = C.summarize(o);
+    return o;
+  }
+  const restFor = (s, summary, note) => ({ date: s.date, type: 'rest', sport: null, hard: false, name: 'Rest', blocks: [], health: 'hurt', summary, notes: [note + ' This was ' + s.name + '.'], week: s.week, held: s.held });
+  function hurt(s, h, settings) {
+    const legs = h.entry.part !== 'upper';
+    if (h.phase === 'ramp') {
+      if (legs && (s.sport === 'Run' || s.sport === 'Hike')) return soften(s, 1, [20, 30, 45][Math.min(2, Math.ceil(3 * h.day / h.of) - 1)], 'ramp', 'Back to running, day ' + h.day + ' of ' + h.of + ': short and easy. Stop if the pain comes back.');
+      if (!legs && s.sport === 'WeightTraining') return soften(s, 1, 60, 'ramp', 'Back to lifting, day ' + h.day + ' of ' + h.of + ': lighter, and stop if the pain comes back.');
+      return s;
+    }
+    if (legs) {
+      if (s.sport === 'Run' || s.sport === 'Hike') return hasBike(settings) ? toBike(s, 'No running while your legs heal, so this is on the bike.') : restFor(s, 'No running while your legs heal', 'No running while your legs heal. Swimming or an upper-body session is fine if it\'s pain-free.');
+      if (s.sport === 'WeightTraining') {
+        const o = C.clone(s); Object.assign(o, { type: 'liftB', name: 'Upper body strength', hyrox: false, hard: false, focus: 'Upper body + core', blocks: C.liftBlocks('liftB', 3), health: 'hurt', notes: ['Upper body only while your legs heal. In place of ' + s.name + '.'] });
+        o.summary = C.summarize(o); return o;
+      }
+      return s;
+    }
+    if (s.sport === 'WeightTraining') return restFor(s, 'No lifting while you heal', 'No lifting while your upper body heals. A walk or an easy spin is fine.');
+    if (s.hyrox && s.sport === 'Run') { // keep the runs, drop the stations
+      const runs = s.blocks.filter(b => b.kind === 'work' && !b.repeat), o = C.clone(s);
+      if (!runs.length) return s;
+      const blocks = [C.hr('Warm up', 600, [1, 2], 'warm')];
+      runs.forEach((r, i) => { blocks.push(C.clone(r)); if (i < runs.length - 1) blocks.push(C.hr('Easy jog', 120, [1, 2], 'rec')); });
+      blocks.push(C.hr('Cool down', 300, [1, 1], 'cool'));
+      Object.assign(o, { type: 'qualityRun', name: 'Run · ' + runs.length + ' × ' + (runs[0].dist >= 1000 ? runs[0].dist / 1000 + ' km' : (runs[0].dist || 500) + ' m') + ' race effort', hyrox: false, simPct: undefined, blocks, health: 'hurt', notes: ['Runs only while your upper body heals: no stations. In place of ' + s.name + '.'] });
+      o.summary = C.summarize(o); return o;
+    }
+    return s;
+  }
+
   /* Rewrites one planned day. Race day itself is never changed. */
   function apply(s, date, today, settings) {
     if (!s || !s.sport || s.race || (settings.healthSkip && settings.healthSkip[date])) return s;
     const h = on(settings.health, date, today);
     if (!h) return s;
+    if (h.kind === 'hurt') return hurt(s, h, settings);
     if (h.phase === 'on') {
       if (h.kind === 'sick') return { date, type: 'rest', sport: null, hard: false, name: 'Rest', blocks: [], health: 'sick', summary: 'Paused while you\'re sick', notes: ['Training is paused while you\'re sick. This was ' + s.name + '.'], week: s.week, held: s.held };
       if (h.kind === 'cold') return soften(s, 0.6, 30, 'cold', 'Short and easy while you have a cold. Stop if it makes you feel worse.');
@@ -2391,8 +2516,42 @@ if (typeof module !== 'undefined') module.exports = PaceCore;
     return { fits, drop };
   }
 
+  /* ---------- a busy week ----------
+     You pick the days you can train. The sessions that matter most are kept, moved
+     onto your days if needed, and hard days are kept apart where possible.
+     `days` = the week as planned. Returns {keep:[{s, to}], drop:[s]}. */
+  function busyPlan(days, avail, today, blocked) {
+    const open = days.filter(d => d.date >= today && !d.done && !d.race && !(blocked && blocked(d.date)));
+    const fixed = open.filter(d => d.edited || d.moved), cand = open.filter(d => d.sport && !d.edited && !d.moved);
+    const slots = open.filter(d => avail.includes(d.date) && !fixed.includes(d)).map(d => d.date);
+    const ranked = cand.slice().sort((a, b) => worth(b) - worth(a) || (a.date < b.date ? -1 : 1));
+    const stay = [], movers = [];
+    ranked.forEach(s => {
+      if (stay.length + movers.length >= slots.length) return;
+      if (slots.includes(s.date)) stay.push(s); else if (worth(s) > 0) movers.push(s);
+    });
+    // Easy sessions never push out a place: they stay only where their own day is free.
+    const free = slots.filter(d => !stay.some(s => s.date === d));
+    let best = null;
+    const hardAt = map => d => { const s = map[d]; return !!(s && (s.hard || worth(s) >= 4)); };
+    const tryOrder = (order, left) => {
+      if (order.length === movers.length) {
+        const map = {}; stay.concat(fixed.filter(f => f.sport)).forEach(s => { map[s.date] = s; }); order.forEach((d, i) => { map[d] = movers[i]; });
+        const h = hardAt(map); let cost = 0;
+        Object.keys(map).forEach(d => { if (h(d) && h(C.addDays(d, 1))) cost += 10; });
+        order.forEach((d, i) => { cost += Math.abs(C.daysBetween(movers[i].date, d)) * 0.1; });
+        if (!best || cost < best.cost) best = { cost, order: order.slice() };
+        return;
+      }
+      left.forEach((d, k) => tryOrder(order.concat([d]), left.filter((_, q) => q !== k)));
+    };
+    tryOrder([], free);
+    const keep = stay.map(s => ({ s, to: s.date })).concat(movers.map((s, i) => ({ s, to: best.order[i] }))).sort((a, b) => (a.to < b.to ? -1 : 1));
+    return { keep, drop: cand.filter(s => !keep.some(k => k.s === s)) };
+  }
+
   C.HOOKS.health = apply;
-  const PaceHealth = { KINDS, normalize, rampDays, on, apply, bodyCheck, worth, makeups };
+  const PaceHealth = { KINDS, normalize, rampDays, on, apply, bodyCheck, worth, makeups, busyPlan };
   if (typeof module !== 'undefined') module.exports = PaceHealth; else window.PaceHealth = PaceHealth;
 })();
 
@@ -2760,13 +2919,13 @@ const PaceCharts = (function () {
   const C = PaceCore, LIB = PaceLibrary, CH = PaceCharts;
   const LS_KEY = 'pace.v1', DATA_KEY = 'pace.data.v1';
   const BASE = 'https://intervals.icu/api/v1';
-  const VERSION = '3.0';
+  const VERSION = '3.1';
   const C1 = '#3987e5', C2 = '#d95926';
 
   const DEFAULTS = {
     apiKey: '', athleteId: '0', age: 36, maxHr: '', planStart: '',
     schedule: Object.assign({}, C.DEFAULT_SCHEDULE), easyCeiling: true, autoSend: true, lastSent: '',
-    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '', gym: null, gymSound: true, timer: null, zoneMethod: 'max', restHr: 0, lthr: 0, lthrDate: '', zonesSince: '', nudges: {}, health: [], healthSkip: {}, letGo: {},
+    overrides: {}, units: 'imperial', hyrox: null, lastBackup: '', backupSnooze: '', gym: null, gymSound: true, timer: null, zoneMethod: 'max', restHr: 0, lthr: 0, lthrDate: '', zonesSince: '', nudges: {}, health: [], healthSkip: {}, letGo: {}, kit: {}, busy: {}, checks: {}, lastCheck: null, auto: false, autoWas: false, autoErr: '',
   };
   const ZONE_OPTIONS = [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [1, 2], [2, 3], [3, 4], [3.5, 4], [4, 5]];
   const PW_OPTIONS = [[45, 55], [56, 65], [65, 75], [76, 85], [88, 93], [95, 100], [100, 105], [106, 120], [120, 150]];
@@ -2785,12 +2944,13 @@ const PaceCharts = (function () {
     out.hyrox = PaceHyrox.normalize(s.hyrox);
     out.gym = PaceGym.normalizeGym(s.gym);
     out.health = PaceHealth.normalize(s.health);
-    ['nudges', 'healthSkip', 'letGo'].forEach(k => { if (!out[k] || typeof out[k] !== 'object') out[k] = {}; });
+    ['nudges', 'healthSkip', 'letGo', 'kit', 'busy', 'checks'].forEach(k => { if (!out[k] || typeof out[k] !== 'object') out[k] = {}; });
     Object.keys(out.letGo).forEach(d => { if (d < cutoff) delete out.letGo[d]; });
     if (!out.timer || !Array.isArray(out.timer.segs) || !Array.isArray(out.timer.marks)) out.timer = null;
     return out;
   }
   function saveSettings() {
+    queueState(); // keeps the morning update's copy of the plan current
     try { localStorage.setItem(LS_KEY, JSON.stringify(S)); return true; } catch (e) { return false; /* private mode or full */ }
   }
 
@@ -2931,6 +3091,7 @@ const PaceCharts = (function () {
       });
       saveCache();
       logEstimate();
+      if (S.auto && !failed.length) { const notes = await autoNotes(id); D.job = jobFrom(notes); noteSeen(notes); saveCache(); pushState(); }
     }
     SYNC.loading = false; SYNC.label = '';
     renderSoft();
@@ -2960,12 +3121,10 @@ const PaceCharts = (function () {
     const step = label => { SYNC.label = label; paintStatus(); };
     try {
       const t = today(), id = athleteId();
-      const days = plan(t, 7).filter(d => d.type !== 'rest' && d.sport);
-      const events = days.map(C.toEvent);
+      const events = C.weekEvents(plan(t, 7)); // the same rules the morning update uses
       step('Checking your calendar…');
       const existing = await api('/athlete/' + id + '/events?oldest=' + t + '&newest=' + C.addDays(t, 6) + '&category=WORKOUT') || [];
-      const keep = new Set(events.map(e => e.external_id));
-      const stale = existing.filter(e => e.external_id && e.external_id.indexOf('pace-') === 0 && !keep.has(e.external_id));
+      const stale = C.staleEvents(existing, events);
       for (let i = 0; i < stale.length; i++) {
         step('Removing old workout ' + (i + 1) + ' of ' + stale.length + '…');
         await api('/athlete/' + id + '/events/' + stale[i].id, { method: 'DELETE' });
@@ -3167,8 +3326,9 @@ const PaceCharts = (function () {
   function pill(s) {
     if (s.status === 'done') return '<span class="pill good">' + ICON.check + 'Done</span>';
     if (s.status === 'missed') return '<span class="pill red">Missed</span>';
-    if (s.health && !s.done) return '<span class="pill amber">' + (s.health === 'sick' ? 'Sick' : s.health === 'ramp' ? 'Easing in' : 'Lighter') + '</span>';
+    if (s.health && !s.done) return '<span class="pill amber">' + (s.health === 'sick' ? 'Sick' : s.health === 'ramp' ? 'Easing in' : s.health === 'hurt' ? 'Adjusted' : 'Lighter') + '</span>';
     if (s.moved || s.movedTo) return '<span class="pill blue">Moved</span>';
+    if (s.busy && !s.sport) return '<span class="pill blue">Skipped</span>';
     if (s.edited) return '<span class="pill blue">Changed</span>';
     if (s.adjusted) return '<span class="pill amber">Adjusted</span>';
     return '';
@@ -3245,6 +3405,7 @@ const PaceCharts = (function () {
     h += '<div class="weeknav"><button class="icon-btn" data-action="week" data-d="-1" aria-label="Previous week"' + (UI.planWeek <= -8 ? ' disabled' : '') + '>' + ICON.back + '</button><b>' + esc(label) + '</b><button class="icon-btn flip" data-action="week" data-d="1" aria-label="Next week"' + (UI.planWeek >= 6 ? ' disabled' : '') + '>' + ICON.back + '</button></div>';
     if (UI.planWeek < 0) h += weekCard(mon, 'HOW THE WEEK WENT');
     if (UI.planWeek === 0) h += healthBanner() + makeupCard();
+    if (UI.planWeek >= 0) h += busyBanner(mon);
     h += '<section class="card"><div class="row-between"><b>' + C.fmtMin(total) + ' planned</b><span class="muted small">' + (planned ? done + ' of ' + planned + ' done so far' : days.filter(d => d.sport).length + ' sessions') + '</span></div>' +
       '<div class="split" role="img" aria-label="Planned time by sport">' + Object.keys(byCat).filter(k => byCat[k]).map(k => '<div style="flex:' + byCat[k] + ';background:' + C.SPORT_CATS[k].color + '"></div>').join('') + '</div>' +
       '<div class="lg">' + Object.keys(byCat).filter(k => byCat[k]).map(k => '<span><i class="sq" style="background:' + C.SPORT_CATS[k].color + '"></i>' + C.SPORT_CATS[k].label + ' ' + C.fmtMin(byCat[k]) + '</span>').join('') + '</div>' +
@@ -3253,6 +3414,7 @@ const PaceCharts = (function () {
     h += '<div class="list">' + days.map(d => '<button class="li' + (d.date === t ? ' on' : '') + '" data-action="open" data-date="' + d.date + '"><span class="li-day"><b>' + C.DAY_SHORT[C.dayIndex(d.date)] + '</b>' + C.parseYmd(d.date).getDate() + '</span><span class="li-icon k-' + C.kindOf(d) + '">' + kindIcon(d) + '</span><span class="li-main"><span class="li-name">' + esc(d.name) + '</span><span class="muted small">' + esc(d.sport || d.health ? d.summary : 'Rest day') + rowScore(d) + '</span></span>' + pill(d) + '</button>').join('') + '</div>';
     const notes = C.planNotes(days);
     if (notes.length) h += '<section class="card"><span class="eyebrow">WHY THE PLAN LOOKS LIKE THIS</span>' + notes.map(n => '<div class="bullet ' + n.tone + '"><span>•</span><span>' + esc(n.text) + '</span></div>').join('') + '</section>';
+    if (UI.planWeek >= 0 && !busyOf(mon) && !healthNow() && C.addDays(mon, 6) >= t) h += '<button class="btn" data-action="busy-open" data-mon="' + mon + '">Busy week? Pick your days</button>';
     h += '<button class="btn" data-action="go-sub" data-sub="schedule">Edit weekly schedule</button>';
     return h;
   }
@@ -3352,6 +3514,7 @@ const PaceCharts = (function () {
     if (canGym(s)) h += '<button class="btn primary" data-action="gym-start" data-date="' + s.date + '">' + ICON.strength + (S.gym.live && S.gym.live.date === s.date ? ' Resume gym mode' : ' Start gym mode') + '</button>';
     if (canTime(s)) h += '<button class="btn primary" data-action="tm-new" data-kind="' + (s.type === 'hxRace' ? 'race' : 'sim') + '" data-pct="' + (s.simPct || 100) + '">' + ICON.lap + ' Time it on your phone</button>';
     h += reviewCard(reviewOf(s), 'HOW IT WENT');
+    h += kitToggle(s);
     h += sessionBody(s);
     if (s.done) {
       const act = (D.activities || []).find(a => (a.start_date_local || '').slice(0, 10) === s.date && C.catOf(a.type) === C.catOf(s.sport));
@@ -3385,6 +3548,7 @@ const PaceCharts = (function () {
     const el = document.getElementById('sheet');
     if (!UI.sheet) { el.hidden = true; el.innerHTML = ''; document.body.classList.remove('sheet-open'); return; }
     if (UI.sheet.health) { renderHealthSheet(el); return; }
+    if (UI.sheet.busy) { renderBusySheet(el); return; }
     const s = sessionFor(UI.sheet.date);
     if (UI.sheet.move) { renderMoveSheet(el, s); return; }
     el.innerHTML = '<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab"></div>' +
@@ -3767,7 +3931,8 @@ const PaceCharts = (function () {
       srow('watch', 'Watch, alerts & units', (S.autoSend ? 'Auto-send on' : 'Auto-send off') + ' · ' + (IMP() ? 'miles' : 'kilometers'), ICON.strength) + '</div>';
     const H = hx();
     h += '<span class="eyebrow">RACE</span><div class="sgroup"><button class="srow" data-action="race-open-setup"><span class="so-icon">' + ICON.flag + '</span><span class="grow"><b>HYROX race</b><span class="muted small">' + esc(H.on && H.date ? (H.event || 'HYROX') + ' · ' + fmtDate(H.date) + ' · ' + HX.div(H).label : 'Off · set a race date to train for it') + '</span></span>' + ICON.chev + '</button></div>';
-    h += '<span class="eyebrow">ABOUT</span><div class="sgroup">' + srow('backup', 'Backup', S.lastBackup ? 'Last saved ' + timeAgo(S.lastBackup) : 'Never saved', ICON.download) + srow('about', 'About Pace', 'Credits, your data, reset', ICON.info) + '</div>';
+    h += '<span class="eyebrow">KEEP IT RUNNING</span><div class="sgroup">' + srow('check', 'Check my setup', checkSummary(), ICON.check) + srow('auto', 'Morning updates', autoStatus(), ICON.watch) + srow('backup', 'Backup', S.lastBackup ? 'Last saved ' + timeAgo(S.lastBackup) : 'Never saved', ICON.download) + '</div>';
+    h += '<span class="eyebrow">ABOUT</span><div class="sgroup">' + srow('about', 'About Pace', 'Credits, your data, reset', ICON.info) + '</div>';
     return h;
   }
   function viewSettingsSub() {
@@ -3821,6 +3986,8 @@ const PaceCharts = (function () {
         '<section class="card"><span class="eyebrow">UNITS</span><div class="seg" role="group" aria-label="Units"><button aria-pressed="' + IMP() + '" data-action="units" data-u="imperial">Miles · feet</button><button aria-pressed="' + !IMP() + '" data-action="units" data-u="metric">Kilometers · meters</button></div></section>' +
         '<section class="card flat"><span class="eyebrow">HOW ALERTS WORK</span><div class="kv"><b>Step changes</b><span class="muted small">The fenix beeps, buzzes and shows the next step with its target.</span></div><div class="kv"><b>Out-of-zone alerts</b><span class="muted small">Every run, ride and hike step carries a heart rate zone, so the watch alerts when you leave it.</span></div><div class="kv"><b>Beep or vibrate</b><span class="muted small">Set on the watch: hold MENU → Activities & Apps → Run (or Bike) → Settings → Alerts / Tones.</span></div></section>';
     }
+    if (UI.sub === 'auto') return viewAuto(back);
+    if (UI.sub === 'check') return viewCheck(back);
     if (UI.sub === 'backup') {
       const what = backupCounts(S);
       return header('Backup', S.lastBackup ? 'Last saved ' + timeAgo(S.lastBackup) : 'Never saved', back) +
@@ -4211,8 +4378,9 @@ const PaceCharts = (function () {
         '<div class="split" role="img" aria-label="Estimated time by part"><div style="flex:' + runT + ';background:' + SEG_COLORS.run + '"></div><div style="flex:' + stT + ';background:' + SEG_COLORS.station + '"></div><div style="flex:' + est.rox + ';background:' + SEG_COLORS.rox + '"></div></div>' +
         '<div class="lg"><span><i class="sq" style="background:' + SEG_COLORS.run + '"></i>Runs ' + clock(runT) + ' (' + clock(est.runKm) + '/km)</span><span><i class="sq" style="background:' + SEG_COLORS.station + '"></i>Stations ' + clock(stT) + '</span><span><i class="sq" style="background:' + SEG_COLORS.rox + '"></i>Roxzone ' + clock(est.rox) + '</span></div>' +
         '<div class="small muted">Likely between ' + clock(est.lo) + ' and ' + clock(est.hi) + '. Running from your ' + esc(est.runSrc) + (est.fromSims.length ? ', ' + est.fromSims.length + ' stations from real splits' : '') + '.</div>' +
-        '<details><summary>How this is estimated</summary><p class="small muted">' + ({ result: 'Running pace comes from your ' + est.runSrc + '.', '5k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '12' : '15') + '% slower than 5 km pace once stations are in your legs.', '1k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '27' : '30') + '% slower than an all-out kilometer.', runs: 'Pace guesses your 5 km speed from heart rate on recent easy runs, so this is rough. A 5 km test or a simulation makes it much better.' }[est.src]) + ' ' +
-        (est.fromSims.length ? 'From simulations or races: ' + esc(est.fromSims.join(', ')) + '. ' : '') + (est.used.length ? 'From tests: ' + esc(est.used.join(', ')) + ', with 10% added for race fatigue' + (HX.isDoubles(h) ? ' and shared with your partner' : '') + '. ' : '') + 'Everything else comes from typical splits. Home swaps never count as station times.</p></details>' + estChart(h) + '</section>';
+        teamPace(h, est) + guessLine(h) +
+        '<details><summary>How this is estimated</summary><p class="small muted">' + ({ result: 'Running pace comes from your ' + est.runSrc + '.', '5k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '12' : '15') + '% slower than 5 km pace once stations are in your legs.', '1k': 'Race kilometers usually run ' + (HX.isDoubles(h) ? '27' : '30') + '% slower than an all-out kilometer.', runs: 'Pace guesses your 5 km speed from heart rate on recent easy runs, so this is rough. A 5 km test or a simulation makes it much better.', mate: 'Running pace comes from your partner\'s 5 km time until you have one of your own.' }[est.src]) + ' ' +
+        (est.fromSims.length ? 'From simulations or races: ' + esc(est.fromSims.join(', ')) + '. ' : '') + (est.mateUsed.length ? 'Blended with your partner\'s tests by who does how much: ' + esc(est.mateUsed.join(', ')) + '. ' : '') + (est.used.length ? 'From tests: ' + esc(est.used.join(', ')) + ', with 10% added for race fatigue' + (HX.isDoubles(h) ? ' and shared with your partner' : '') + '. ' : '') + 'Everything else comes from typical splits. Home swaps never count as station times.</p></details>' + estChart(h) + '</section>';
     } else {
       o += '<section class="card note-card">' + ICON.info + '<span>After three easy runs with heart rate, Pace estimates your finish here. For a sharper number sooner, log a 5 km time under Stations.</span></section>';
     }
@@ -4228,6 +4396,20 @@ const PaceCharts = (function () {
     return o;
   }
 
+  function teamPace(h, est) {
+    if (!HX.isDoubles(h)) return '';
+    const p = est.pace, other = esc(h.partner || 'your partner'), Other = esc(h.partner || 'Your partner');
+    if (!p.mate) return '<div class="why">' + ICON.info + '<span>This assumes ' + other + ' runs as fast as you. You run together, so the slower runner sets the pace. <button class="link" data-action="race-tab" data-tab="stations">Add their 5 km time</button></span></div>';
+    if (p.limiter === 'mate') return '<div class="why">' + ICON.info + '<span>' + Other + ' sets the running pace: ' + clock(p.mate) + '/km. You could run ' + clock(p.me) + ', so you can take more of the stations.</span></div>';
+    if (p.limiter === 'me') return '<div class="why">' + ICON.info + '<span>You set the running pace: ' + clock(p.me) + '/km. ' + Other + ' could run ' + clock(p.mate) + ', so they can take more of the stations.</span></div>';
+    return p.limiter === 'even' ? '<div class="small muted">You and ' + other + ' are matched on the runs.</div>' : '';
+  }
+  function guessLine(h) {
+    const g = HX.guessed(h, today());
+    if (!g.length) return '';
+    const names = g.map(i => HX.STATIONS[i].name), gymOnly = g.filter(i => [0, 1, 2, 4].includes(i));
+    return '<div class="small muted">Still on typical times: ' + esc(names.join(', ')) + '.' + (gymOnly.length && missingKit() ? ' One gym visit covers the SkiErg, sleds and rower: test them, or do a simulation there.' : '') + '</div>';
+  }
   function estChart(h) {
     const log = h.estLog.filter(x => x && x.sec > 0);
     if (log.length < 2) return '';
@@ -4269,12 +4451,22 @@ const PaceCharts = (function () {
   }
 
   /* ----- stations & benchmarks ----- */
-  function benchRow(bm, h) {
-    const hist = h.benchmarks.filter(b => b.key === bm.key).sort((a, b) => (a.date < b.date ? 1 : -1));
-    const last = hist[0], prev = hist[1];
+  function benchRow(bm, h, mate) {
+    const hist = mate ? [] : h.benchmarks.filter(b => b.key === bm.key).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const last = mate ? h.mate.bench[bm.key] : hist[0], prev = hist[1];
     const delta = last && prev ? last.sec - prev.sec : null;
-    return '<div class="bench"><div class="grow"><b>' + esc(bm.label) + '</b><span class="muted small">' + (last ? clock(last.sec) + ' on ' + esc(fmtDate(last.date)) + (delta != null ? ' · <span class="delta ' + (delta <= 0 ? 'up' : 'down') + '">' + signed(delta) + '</span>' : '') : esc(bm.hint)) + '</span></div>' +
-      '<input type="text" inputmode="numeric" placeholder="m:ss" data-bench="' + bm.key + '" aria-label="' + esc(bm.label) + ' time"><button class="mini wide" data-action="bench-save" data-key="' + bm.key + '">Save</button></div>';
+    return '<div class="bench"><div class="grow"><b>' + esc(bm.label) + '</b><span class="muted small">' + (last ? clock(last.sec) + (last.date ? ' on ' + esc(fmtDate(last.date)) : '') + (delta != null ? ' · <span class="delta ' + (delta <= 0 ? 'up' : 'down') + '">' + signed(delta) + '</span>' : '') : esc(bm.hint)) + '</span></div>' +
+      '<input type="text" inputmode="numeric" placeholder="m:ss" data-bench="' + bm.key + '"' + (mate ? ' data-who="mate"' : '') + ' aria-label="' + esc((mate ? 'Partner, ' : '') + bm.label) + ' time"><button class="mini wide" data-action="bench-save" data-key="' + bm.key + '"' + (mate ? ' data-who="mate"' : '') + '>Save</button></div>';
+  }
+  function benchCards(h) {
+    const home = HX.BENCH.filter(b => !b.gym), gym = HX.BENCH.filter(b => b.gym), other = h.partner || 'Your partner';
+    let o = '<span class="eyebrow" id="bench">YOUR TEST TIMES</span><section class="card flat">' + home.map(b => benchRow(b, h)).join('') +
+      '<details' + (gym.some(b => h.benchmarks.some(x => x.key === b.key)) || !missingKit() ? ' open' : '') + '><summary>At a gym: SkiErg, sleds and rower</summary>' + gym.map(b => benchRow(b, h)).join('') + '</details>' +
+      '<div class="tiny">Fresh, solo tests at race weight. Redo them every 4–6 weeks; the estimate on Overview updates as you log.</div></section>';
+    if (HX.isDoubles(h)) o += '<span class="eyebrow">' + esc(other.toUpperCase()) + '\'S TEST TIMES</span><section class="card flat">' + HX.BENCH.filter(b => b.key === '5k' || (b.station != null && !b.gym)).map(b => benchRow(b, h, true)).join('') +
+      '<details' + (gym.some(b => h.mate.bench[b.key]) ? ' open' : '') + '><summary>At a gym: SkiErg, sleds and rower</summary>' + gym.map(b => benchRow(b, h, true)).join('') + '</details>' +
+      '<div class="tiny">You run every kilometer together, so the slower 5 km sets the team\'s pace. If ' + esc(other) + ' uses Pace too, their share link brings these in for you.</div></section>';
+    return o;
   }
   function raceStationsView(h) {
     const p = HX.plan(h), dv = HX.div(h), dbl = dv.doubles;
@@ -4288,17 +4480,17 @@ const PaceCharts = (function () {
         (dbl ? '<div class="kv"><b>Your split</b><span class="muted small">' + esc(pairCue(h, i)) + '</span></div>' : '') +
         (!task.real ? '<div class="kv"><b>Training at home</b><span class="muted small">' + esc(task.label.replace(/ \(.*\)$/, '')) + (task.note ? ': ' + esc(task.note) : '') + '</span></div>' : '') + '</section>';
     }).join('');
-    o += '<span class="eyebrow" id="bench">BENCHMARKS</span><section class="card flat">' + HX.BENCH.filter(b => !(b.key === 'ski' && !h.equip.ski) && !(b.key === 'row' && !h.equip.row)).map(b => benchRow(b, h)).join('') +
-      '<div class="tiny">Fresh, solo tests. Redo them every 4–6 weeks; the estimate on Overview updates as you log.</div></section>';
+    o += benchCards(h);
     return o;
   }
 
   /* ----- results ----- */
+  const atGym = r => (r.gym != null ? !!r.gym : !!(S.kit && r.date && S.kit[r.date]));
   function planFor(r, h) {
     const p = HX.plan(h);
     if (r.kind === 'race') return p;
     const k = (r.pct || 100) / 100, stK = HX.simScale(r, h); // a solo sim covers your share of each station
-    const swap = HX.swapsOf(r, h); // home swaps are timed, so their plan is the timer itself
+    const swap = Array.isArray(r.swaps) ? r.swaps : HX.swapsOf(r, atGym(r) ? HX.withKit(h) : h); // home swaps are timed, so their plan is the timer itself
     return { runs: p.runs.map(x => Math.round(x * k)), st: p.st.map((x, i) => (swap.includes(i) ? HX.stationTask(h, i, HX.share(h) * k).sec : Math.round(x * stK))), rox: p.rox.map(x => Math.round(x * k)) };
   }
   async function fetchLaps(id) {
@@ -4329,12 +4521,12 @@ const PaceCharts = (function () {
   }
   function importPanel(h, A) {
     if (A.laps) {
-      const sp = HX.lapsToSplits(A.laps, h.roxLaps, planFor({ kind: A.kind || 'sim', pct: A.pct || 100 }, h));
+      const sp = HX.lapsToSplits(A.laps, h.roxLaps, planFor({ kind: A.kind || 'sim', pct: A.pct || 100, gym: A.gym, date: A.date }, h));
       if (sp.error) {
         UI.race.pending = null;
         return '<section class="card warn-card"><b>Those laps don\'t match a race</b><span class="muted small">' + esc(sp.error) + ' Check that Intervals.icu shows the activity split by your watch laps, or type the splits in.</span><div class="tiny">Laps found: ' + A.laps.map(clock).join(', ') + '</div><button class="btn" data-action="res-manual-from">Type them in instead</button></section>';
       }
-      UI.race.pending = Object.assign({ id: 'r' + Date.now(), date: A.date, name: A.name, kind: A.kind || 'sim', pct: A.pct || 100, source: 'intervals', activityId: A.id }, sp);
+      UI.race.pending = Object.assign({ id: 'r' + Date.now(), date: A.date, name: A.name, kind: A.kind || 'sim', pct: A.pct || 100, gym: A.gym, source: 'intervals', activityId: A.id }, sp);
       const r = UI.race.pending, isEst = k => sp.est.includes(k);
       const cell = (sec, key) => '<td class="num' + (isEst(key) ? ' est' : '') + '">' + (isEst(key) ? '~' : '') + clock(sec) + '</td>';
       return '<section class="card"><span class="eyebrow">FOUND ' + A.laps.length + ' LAPS</span><b>' + esc(A.name) + '</b><span class="muted small">' + esc(fmtDate(A.date)) + ' · ' + clock(HX.resultTotal(r)) + '</span>' +
@@ -4350,7 +4542,8 @@ const PaceCharts = (function () {
   }
   function kindPctFields(r) {
     return '<div class="grid2"><label class="field"><span>Type</span><select data-res="kind"><option value="sim"' + (r.kind !== 'race' ? ' selected' : '') + '>Simulation</option><option value="race"' + (r.kind === 'race' ? ' selected' : '') + '>Race</option></select></label>' +
-      '<label class="field"><span>Distance</span><select data-res="pct"' + (r.kind === 'race' ? ' disabled' : '') + '>' + [25, 50, 75, 100].map(v => '<option value="' + v + '"' + (Number(r.pct) === v ? ' selected' : '') + '>' + v + '%</option>').join('') + '</select></label></div>';
+      '<label class="field"><span>Distance</span><select data-res="pct"' + (r.kind === 'race' ? ' disabled' : '') + '>' + [25, 50, 75, 100].map(v => '<option value="' + v + '"' + (Number(r.pct) === v ? ' selected' : '') + '>' + v + '%</option>').join('') + '</select></label></div>' +
+      (r.kind === 'race' || !missingKit() ? '' : '<label class="toggle"><span><b>Done at a gym</b><span class="muted small">On a real SkiErg, sleds and rower, so every station time counts.</span></span><input type="checkbox" data-res="gym"' + (atGym(r) ? ' checked' : '') + '></label>');
   }
   function manualPanel(h, A) {
     const f = A.form;
@@ -4425,10 +4618,13 @@ const PaceCharts = (function () {
       UI.detail = date; render(); goTop(); afterChange(date, 'Race rehearsal scheduled.');
     },
     'bench-save': el => {
-      const key = el.dataset.key, inp = document.querySelector('[data-bench="' + key + '"]'), sec = HX.parseClock(inp && inp.value);
+      const key = el.dataset.key, mate = el.dataset.who === 'mate', inp = document.querySelector('[data-bench="' + key + '"]' + (mate ? '[data-who="mate"]' : ':not([data-who])')), sec = HX.parseClock(inp && inp.value);
       if (!sec) { toast('Type the time as m:ss, for example 24:30.', true); return; }
-      const h = hx(); h.benchmarks.push({ key, sec, date: today() }); setHx({ benchmarks: h.benchmarks }); render();
-      toast('Saved ' + (HX.BENCH.find(b => b.key === key) || {}).label + ': ' + clock(sec) + '.');
+      const h = hx(), label = (HX.BENCH.find(b => b.key === key) || {}).label;
+      if (mate) setHx({ mate: { bench: Object.assign({}, h.mate.bench, { [key]: { sec, date: today() } }) } });
+      else { h.benchmarks.push({ key, sec, date: today() }); setHx({ benchmarks: h.benchmarks }); }
+      logEstimate(); render();
+      toast('Saved ' + (mate ? (h.partner || 'partner') + '\'s ' : '') + label + ': ' + clock(sec) + '.');
     },
     'res-add': el => { const m = el.dataset.mode; UI.race.add = UI.race.add && UI.race.add.mode === m ? null : (m === 'manual' ? { mode: m, form: emptyForm(hx()) } : { mode: m }); render(); },
     'res-import': async el => {
@@ -4451,14 +4647,14 @@ const PaceCharts = (function () {
     },
     'res-save-pending': () => {
       const r = UI.race.pending; if (!r) return;
-      const h = hx(); r.swaps = HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.pending = null; UI.race.res = r.id; render(); goTop();
+      const h = hx(); r.swaps = atGym(r) ? [] : HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.pending = null; UI.race.res = r.id; render(); goTop();
     },
     'res-save-manual': () => {
       const f = UI.race.add.form, runs = f.runs.map(HX.parseClock), st = f.st.map(HX.parseClock);
       if (runs.some(x => !x) || st.some(x => !x)) { toast('Fill in all 8 runs and 8 stations as m:ss.', true); return; }
       const rox = HX.parseClock(f.roxTotal);
       const r = { id: 'r' + Date.now(), date: f.date || today(), name: f.name || (f.kind === 'race' ? 'HYROX race' : 'HYROX simulation'), kind: f.kind, pct: f.kind === 'race' ? 100 : Number(f.pct) || 100, runs, st, rox: null, roxTotal: rox || 0, roxIncluded: !rox && f.kind !== 'race', source: 'manual' };
-      const h = hx(); r.swaps = HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.res = r.id; render(); goTop();
+      const h = hx(); r.swaps = atGym(r) ? [] : HX.swapsOf(r, h); h.results.push(r); setHx({ results: h.results }); logEstimate(); UI.race.add = null; UI.race.res = r.id; render(); goTop();
     },
     'res-open': el => { UI.view = 'race'; UI.race.tab = 'results'; UI.race.res = el.dataset.id; UI.detail = null; render(); goTop(); },
     'res-close': () => { UI.race.res = null; render(); },
@@ -4484,6 +4680,7 @@ const PaceCharts = (function () {
     if (el.dataset.res && UI.race.add) {
       const k = el.dataset.res, tgt = UI.race.add.form || UI.race.pending;
       if (!tgt) return true;
+      if (k === 'gym') { tgt.gym = el.checked; if (!UI.race.add.form) UI.race.add.gym = el.checked; render(); return true; }
       if (k === 'runs' || k === 'st') tgt[k][Number(el.dataset.i)] = el.value.trim();
       else if (k === 'pct') tgt.pct = Number(el.value);
       else tgt[k] = el.value;
@@ -4865,35 +5062,42 @@ const PaceCharts = (function () {
   const HL = PaceHealth;
   const healthNow = () => HL.on(S.health, today(), today());
   const nth = d => 'day ' + d;
-  function setHealth(kind, since) {
-    const t = today(), log = HL.normalize(S.health).filter(e => e.to && e.to < t), cur = HL.normalize(S.health).find(e => !e.to || e.to >= t);
-    const open = kind === 'sick' || kind === 'cold', from = cur && open && (cur.kind === 'sick' || cur.kind === 'cold') ? cur.from : C.addDays(t, open ? -(since || 0) : 0);
-    if (cur && cur.from < t && !(open && (cur.kind === 'sick' || cur.kind === 'cold'))) log.push({ kind: cur.kind, from: cur.from, to: C.addDays(t, -1) });
-    log.push({ kind, from, to: open ? null : C.addDays(t, kind === 'worn' ? 2 : 6) });
+  function setHealth(kind, since, part) {
+    const t = today(), all = HL.normalize(S.health), log = all.filter(e => e.to && e.to < t), cur = all.find(e => !e.to || e.to >= t);
+    const ill = k => k === 'sick' || k === 'cold', open = ill(kind) || kind === 'hurt';
+    const same = !!cur && ((ill(kind) && ill(cur.kind)) || (kind === 'hurt' && cur.kind === 'hurt'));
+    if (cur && cur.from < t && !same) log.push(Object.assign({}, cur, { to: C.addDays(t, -1) }));
+    log.push(Object.assign({ kind, from: same ? cur.from : C.addDays(t, ill(kind) ? -(since || 0) : 0), to: open ? null : C.addDays(t, kind === 'worn' ? 2 : 6) }, kind === 'hurt' ? { part: part === 'upper' ? 'upper' : 'legs' } : {}));
     S.health = log.slice(-40); S.healthSkip = {}; S.nudges = Object.assign({}, S.nudges, { body: C.addDays(t, 3) });
     saveSettings(); UI.sheet = null; renderSheet(); render(); goTop();
-    const msg = { sick: 'Training is paused. Rest up.', cold: 'Only short, easy sessions until you\'re better.', worn: 'The next 3 days are short and easy.', recovery: 'The next 7 days are a recovery week.' }[kind];
-    afterHealth(msg);
+    afterHealth({ sick: 'Training is paused. Rest up.', cold: 'Only short, easy sessions until you\'re better.', worn: 'The next 3 days are short and easy.', recovery: 'The next 7 days are a recovery week.',
+      hurt: part === 'upper' ? 'Lifting and stations are paused. Running continues.' : 'Runs move to the bike until your legs are better.' }[kind]);
   }
   const afterHealth = msg => { if (isDemo()) toast(msg); else sendWeek({ prefix: msg }); };
   function healthBanner() {
     const h = healthNow(), card = (cls, title, text, btns) => '<section class="card health ' + cls + '"><b>' + title + '</b><span class="small">' + text + '</span><div class="note-actions">' + btns + '</div></section>';
     if (!h) return '';
     const change = '<button class="link quiet" data-action="health-open">Change</button>', undo = '<button class="link quiet" data-action="health-undo">Undo</button>';
+    if (h.kind === 'hurt') {
+      const legs = h.entry.part !== 'upper';
+      if (h.phase === 'ramp') return card('ramp', (legs ? 'Back to running' : 'Back to lifting') + ': day ' + h.day + ' of ' + h.of, (legs ? 'Runs are short and easy' : 'Lifting is lighter') + ' until ' + fmtDate(C.addDays(h.entry.to, h.of), 'day') + '. Stop if the pain comes back.', '<button class="link" data-action="health-relapse">It still hurts</button><button class="link quiet" data-action="health-skip">Skip the easing</button>');
+      return card('sick', (legs ? 'Protecting your legs' : 'Protecting your upper body') + ': ' + nth(h.day), (legs ? 'Runs are on the bike and strength is upper body only.' : 'Lifting and stations are paused. Running continues.') + ' If it\'s sharp, swollen or no better in a week, see a doctor or physical therapist.', '<button class="link" data-action="health-better">It\'s better</button>' + change + undo);
+    }
     if (h.phase === 'ramp') return card('ramp', 'Easing back in: day ' + h.day + ' of ' + h.of, 'Sessions are shorter and easy until ' + fmtDate(C.addDays(h.entry.to, h.of), 'day') + ', then the full plan returns.', '<button class="link" data-action="health-relapse">Not better after all</button><button class="link quiet" data-action="health-skip">Skip the easing</button>');
     if (h.kind === 'sick') return card('sick', 'Training paused: sick, ' + nth(h.day), (h.day >= 7 ? 'It\'s been a week, so it\'s worth checking in with your doctor. ' : 'Rest until the fever, aches or chest symptoms are gone. ') + 'Get medical help for chest pain, trouble breathing, or a fever that won\'t come down.', '<button class="link" data-action="health-better">I\'m better</button>' + change + undo);
     if (h.kind === 'cold') return card('cold', 'Taking it easy: head cold, ' + nth(h.day), 'Short, easy sessions only. If it moves to your chest or you get a fever, tap Change and pause.', '<button class="link" data-action="health-better">I\'m better</button>' + change + undo);
     return card('worn', h.kind === 'worn' ? 'Lighter days: ' + h.day + ' of ' + h.of : 'Recovery week: day ' + h.day + ' of ' + h.of, h.kind === 'worn' ? 'Short and easy so you can recover. Sleep does more than training right now.' : 'About 40% less, nothing hard. The plan picks up again on ' + fmtDate(C.addDays(h.entry.to, 1), 'day') + '.', '<button class="link" data-action="health-better">I feel good again</button>' + change + undo);
   }
-  const healthHeadline = () => { const h = healthNow(); return !h ? '' : h.phase === 'ramp' ? 'Easing back in, keep it light' : h.kind === 'sick' ? 'Rest until you\'re better' : 'Keep it short and easy'; };
-  const healthLink = () => (healthNow() ? '' : '<button class="btn quiet-btn" data-action="health-open">' + ICON.heart + ' Sick or worn out? Adjust the plan</button>');
+  const healthHeadline = () => { const h = healthNow(); return !h ? '' : h.kind === 'hurt' ? (h.phase === 'ramp' ? 'Ease back in' : 'Train around it') : h.phase === 'ramp' ? 'Easing back in, keep it light' : h.kind === 'sick' ? 'Rest until you\'re better' : 'Keep it short and easy'; };
+  const healthLink = () => (healthNow() ? '' : '<button class="btn quiet-btn" data-action="health-open">' + ICON.heart + ' Sick, hurt or worn out? Adjust the plan</button>');
   function renderHealthSheet(el) {
-    const since = UI.sheet.since || 0, opt = (k, t, d) => '<button class="sheet-opt" data-action="health-set" data-k="' + k + '"><span class="grow"><b>' + t + '</b><span class="muted small">' + d + '</span></span></button>';
+    const since = UI.sheet.since || 0, opt = (k, t, d, part) => '<button class="sheet-opt" data-action="health-set" data-k="' + k + '"' + (part ? ' data-part="' + part + '"' : '') + '><span class="grow"><b>' + t + '</b><span class="muted small">' + d + '</span></span></button>';
     el.innerHTML = '<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab"></div><h2 id="sheet-title">How are you feeling?</h2>' +
       '<div class="sheet-list">' + opt('sick', 'Sick', 'Fever, body aches, chest or stomach. Pauses everything until you\'re better, then eases you back in.') + opt('cold', 'Just a head cold', 'Runny nose, congestion, mild sore throat. Short and easy only.') +
       opt('worn', 'Worn out', 'Tired, sore or sleeping badly. The next 3 days go short and easy.') + opt('recovery', 'I need a recovery week', '7 days with about 40% less and nothing hard.') + '</div>' +
       '<div class="since"><span class="ml">If you\'re sick, when did it start?</span><div class="chips" role="group">' + ['Today', 'Yesterday', '2 days ago', '3 days ago'].map((l, i) => '<button aria-pressed="' + (since === i) + '" data-action="health-since" data-n="' + i + '">' + l + '</button>').join('') + '</div></div>' +
-      '<div class="tiny">Follows Mayo Clinic\'s general advice: easy exercise is usually fine when symptoms are all above the neck, and rest is best when they\'re below it or you have a fever. If you\'re not sure, ask your doctor.</div><button class="btn ghost" data-action="sheet-close">Cancel</button></div>';
+      '<span class="eyebrow">SOMETHING HURTS</span><div class="sheet-list">' + opt('hurt', 'Legs or feet', 'Knee, shin, ankle, foot or hip. Runs move to the bike until it\'s better, then come back in short steps.', 'legs') + opt('hurt', 'Upper body or back', 'Shoulder, arm or back. Lifting and stations pause. Running continues.', 'upper') + '</div>' +
+      '<div class="tiny">Illness follows Mayo Clinic\'s general advice: easy exercise is usually fine when symptoms are all above the neck, and rest is best when they\'re below it or you have a fever. For pain that is sharp, swollen or not improving, see a doctor or physical therapist.</div><button class="btn ghost" data-action="sheet-close">Cancel</button></div>';
     el.hidden = false; document.body.classList.add('sheet-open');
   }
   /* The watch looks off: offer, don't decide. */
@@ -4925,7 +5129,7 @@ const PaceCharts = (function () {
   Object.assign(ACTIONS, {
     'health-open': () => { UI.sheet = { health: true, since: 0 }; renderSheet(); },
     'health-since': el => { UI.sheet.since = Number(el.dataset.n); renderSheet(); },
-    'health-set': el => setHealth(el.dataset.k, UI.sheet ? UI.sheet.since : 0),
+    'health-set': el => setHealth(el.dataset.k, UI.sheet ? UI.sheet.since : 0, el.dataset.part),
     'health-better': () => {
       const y = C.addDays(today(), -1), h = healthNow(); if (!h) return;
       S.health = HL.normalize(S.health).map(e => (e.from === h.entry.from && e.kind === h.entry.kind ? (e.from > y ? null : Object.assign(e, { to: y })) : e)).filter(Boolean);
@@ -4936,6 +5140,51 @@ const PaceCharts = (function () {
     'health-relapse': () => { const h = healthNow(); if (!h) return; S.health = HL.normalize(S.health).map(e => (e.from === h.entry.from && e.kind === h.entry.kind ? Object.assign(e, { to: null }) : e)); saveSettings(); render(); afterHealth('Paused again. Rest up.'); },
     'health-skip': () => { const h = healthNow(); if (!h || !confirm('Go straight back to the full plan? Easing in for a few days is the safer choice.')) return; S.healthSkip = S.healthSkip || {}; C.dateRange(today(), C.addDays(h.entry.to, h.of)).forEach(d => { S.healthSkip[d] = true; }); saveSettings(); render(); afterHealth('Back to the full plan.'); },
     'let-go': el => { S.letGo = Object.assign({}, S.letGo); el.dataset.days.split(',').forEach(d => { S.letGo[d] = true; }); saveSettings(); render(); },
+  });
+
+  /* ---------------- Busy week: pick your days ---------------- */
+  const busyOf = mon => (S.busy && S.busy[mon]) || null;
+  const dayList = ds => { const n = ds.map(d => C.DAY_SHORT[C.dayIndex(d)]); return n.length > 1 ? n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1] : n[0] || 'no days'; };
+  function basePlan(mon) { // the week as planned, without an earlier busy-week choice
+    const b = busyOf(mon), ov = Object.assign({}, S.overrides);
+    if (b) b.touched.forEach(d => { if (ov[d] && ov[d].busy) delete ov[d]; });
+    return C.planDays(settings(), mon, 7, { today: today(), readiness: ready(), activities: D.loaded ? D.activities : null, overrides: ov, gymDates: gymDates() });
+  }
+  function busyBanner(mon) {
+    const b = busyOf(mon);
+    if (!b) return '';
+    return '<section class="card health ramp"><b>Busy week: training on ' + esc(dayList(b.avail)) + '</b><span class="small">Pace kept the sessions that matter most and skipped the rest.</span><div class="note-actions"><button class="link" data-action="busy-open" data-mon="' + mon + '">Change days</button><button class="link quiet" data-action="busy-undo" data-mon="' + mon + '">Undo</button></div></section>';
+  }
+  function renderBusySheet(el) {
+    const mon = UI.sheet.mon, t = today(), week = basePlan(mon), open = week.filter(d => d.date >= t && !d.done && !d.race && !nearRace(d.date)), avail = UI.sheet.avail;
+    const p = HL.busyPlan(week, avail, t, nearRace);
+    el.innerHTML = '<div class="sheet-backdrop" data-action="sheet-close"></div><div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="grab"></div><h2 id="sheet-title">Which days can you train?</h2><div class="sub">Tap the days you can train, rest days included. Pace keeps the sessions that matter most and moves them onto your days.</div>' +
+      '<div class="chips wrap" role="group" aria-label="Days you can train">' + open.map(d => '<button aria-pressed="' + avail.includes(d.date) + '" data-action="busy-day" data-date="' + d.date + '">' + C.DAY_SHORT[C.dayIndex(d.date)] + ' ' + C.parseYmd(d.date).getDate() + '</button>').join('') + '</div>' +
+      '<span class="eyebrow">YOU\'LL DO</span>' + (p.keep.length ? p.keep.map(k => '<div class="fit"><span class="li-day"><b>' + C.DAY_SHORT[C.dayIndex(k.to)] + '</b>' + C.parseYmd(k.to).getDate() + '</span><span class="grow"><b class="small">' + esc(k.s.name) + '</b><span class="muted small">' + esc(k.s.summary) + (k.to !== k.s.date ? ' · moved from ' + C.DAY_SHORT[C.dayIndex(k.s.date)] : '') + '</span></span></div>').join('') : '<span class="muted small">Nothing. Pick at least one day.</span>') +
+      (p.drop.length ? '<span class="eyebrow">SKIPPED</span><span class="muted small">' + esc(p.drop.map(s => s.name).join(', ')) + '</span>' : '') +
+      '<button class="btn primary" data-action="busy-apply"' + (p.drop.length || p.keep.some(k => k.to !== k.s.date) ? '' : ' disabled') + '>' + (p.drop.length || p.keep.some(k => k.to !== k.s.date) ? 'Set this week' : 'Nothing to change') + '</button><button class="btn ghost" data-action="sheet-close">Cancel</button></div>';
+    el.hidden = false; document.body.classList.add('sheet-open');
+  }
+  function clearBusy(mon) { const b = busyOf(mon); if (!b) return; b.touched.forEach(d => { if (S.overrides[d] && S.overrides[d].busy) delete S.overrides[d]; }); delete S.busy[mon]; }
+  function applyBusy(mon, avail) {
+    const p = HL.busyPlan(basePlan(mon), avail, today(), nearRace), touched = [], moved = p.keep.filter(k => k.to !== k.s.date);
+    clearBusy(mon);
+    const rest = (d, to) => { S.overrides[d] = Object.assign({ type: 'rest', sport: null, name: 'Rest', blocks: [], notes: [], busy: true }, to ? { movedTo: to } : {}); touched.push(d); };
+    p.drop.forEach(s => rest(s.date));
+    moved.forEach(k => rest(k.s.date, k.to));
+    moved.forEach(k => { S.overrides[k.to] = { moved: true, from: k.s.date, type: scheduled(k.s.date), busy: true }; if (!touched.includes(k.to)) touched.push(k.to); });
+    S.busy = Object.assign({}, S.busy, { [mon]: { avail: avail.slice().sort(), touched } });
+    saveSettings(); UI.sheet = null; renderSheet(); render();
+    afterChange(touched.find(within7) || touched[0], 'Busy week set: ' + p.keep.length + (p.keep.length === 1 ? ' session' : ' sessions') + ' kept.');
+  }
+  Object.assign(ACTIONS, {
+    'busy-open': el => {
+      const mon = el.dataset.mon, b = busyOf(mon), t = today();
+      UI.sheet = { busy: true, mon, avail: b ? b.avail.slice() : basePlan(mon).filter(d => d.date >= t && d.sport && !d.done).map(d => d.date) }; renderSheet();
+    },
+    'busy-day': el => { const a = UI.sheet.avail, d = el.dataset.date, i = a.indexOf(d); if (i >= 0) a.splice(i, 1); else a.push(d); renderSheet(); },
+    'busy-apply': () => applyBusy(UI.sheet.mon, UI.sheet.avail),
+    'busy-undo': el => { const mon = el.dataset.mon, b = busyOf(mon), first = b && (b.touched.find(within7) || b.touched[0]); clearBusy(mon); saveSettings(); render(); if (first) afterChange(first, 'Back to the full week.'); },
   });
 
   /* ---------------- Race timer on the phone ----------------
@@ -4957,6 +5206,20 @@ const PaceCharts = (function () {
       by += o.sec; o.by = by;
       return o;
     });
+  }
+  /* Your race setup as it applies on a given day: a gym day has every station for real. */
+  const hxFor = d => (S.kit && S.kit[d] ? HX.withKit(hx()) : hx());
+  const missingKit = () => { const e = hx().equip; return !e.ski || !e.row || !e.sled; };
+  function kitToggle(s) {
+    if (!s.hyrox || !s.sport || s.race || s.done || s.date < today() || !missingKit()) return '';
+    const key = s.from || s.date;
+    return '<label class="toggle card kit"><span><b>At a gym for this one</b><span class="muted small">Real SkiErg, sleds and rower instead of home swaps. Every station ends on the lap button, and the times count toward your finish estimate.</span></span><input type="checkbox" data-kit="' + key + '"' + (S.kit[key] ? ' checked' : '') + '></label>';
+  }
+  function kitField(el) {
+    if (!el.dataset.kit) return false;
+    S.kit = Object.assign({}, S.kit); if (el.checked) S.kit[el.dataset.kit] = true; else delete S.kit[el.dataset.kit];
+    saveSettings(); render(); afterChange(UI.detail || el.dataset.kit, el.checked ? 'Set for a gym day.' : 'Back to your home equipment.');
+    return true;
   }
   const T = () => S.timer;
   const cum = (t, n) => (n < 0 ? 0 : (t.marks[n] - t.t0) / 1000);
@@ -5015,7 +5278,7 @@ const PaceCharts = (function () {
   }
   function newTimer(kind, pct) {
     const h = hx();
-    S.timer = { id: 'r' + Date.now(), kind, pct: kind === 'race' ? 100 : pct, name: kind === 'race' ? (h.event || 'HYROX race') : 'HYROX simulation · ' + pct + '%', date: today(), segs: timerSegs(h, kind, kind === 'race' ? 100 : pct), t0: 0, marks: [] };
+    S.timer = { id: 'r' + Date.now(), kind, pct: kind === 'race' ? 100 : pct, name: kind === 'race' ? (h.event || 'HYROX race') : 'HYROX simulation · ' + pct + '%', date: today(), segs: timerSegs(hxFor(today()), kind, kind === 'race' ? 100 : pct), t0: 0, marks: [] };
     saveSettings();
   }
   function finishTimer() {
@@ -5053,8 +5316,10 @@ const PaceCharts = (function () {
         '<div class="pair-bar" role="img" aria-label="' + esc('You ' + q.mine + u + ', ' + other + ' ' + q.theirs + u) + '">' + q.seq.map(x => '<i style="flex:' + x[1] + ';background:' + PAIR_COL[x[0]] + '"></i>').join('') + '</div>' +
         (open ? '<div class="pair-edit"><div class="seg" role="group" aria-label="Who starts">' + ['me', 'them'].map(w => '<button aria-selected="' + (c.first === w) + '" data-action="pair-first" data-k="' + s.key + '" data-w="' + w + '">' + esc(w === 'me' ? 'You start' : other + ' starts') + '</button>').join('') + '</div><div class="grid2">' + sel('me') + sel('them') + '</div><div class="tiny">' + q.swaps + (q.swaps === 1 ? ' swap. ' : ' swaps. ') + esc(TIPS[s.key].dbl) + '</div></div>' : '') + '</div>';
     }).join('');
-    return '<section class="card"><span class="eyebrow">WHO DOES WHAT</span><div class="lg"><span><i class="sq" style="background:' + PAIR_COL.me + '"></i>You</span><span><i class="sq" style="background:' + PAIR_COL.them + '"></i>' + esc(other) + '</span><span class="muted">% is your share</span></div>' + rows +
-      '<button class="btn" data-action="share-plan">' + ICON.share + ' Share the plan with ' + esc(h.partner || 'your partner') + '</button><div class="tiny">They get the race, goal, splits and who does what. None of your health data is in the link.</div></section>';
+    const sg = HX.suggestPair(h), who = f => (f === 'me' ? 'you\'re' : esc(other) + ' is');
+    const hint = sg.notes.length ? '<div class="why">' + ICON.info + '<span>From your test times: ' + sg.notes.map(n => who(n.fast) + ' ' + n.pct + '% faster at ' + esc(n.name.toLowerCase())).join(', ') + '.</span></div>' + (sg.differs ? '<button class="btn small-btn" data-action="pair-suggest">Use the suggested splits</button>' : '') : '';
+    return '<section class="card"><span class="eyebrow">WHO DOES WHAT</span><div class="lg"><span><i class="sq" style="background:' + PAIR_COL.me + '"></i>You</span><span><i class="sq" style="background:' + PAIR_COL.them + '"></i>' + esc(other) + '</span><span class="muted">% is your share</span></div>' + hint + rows +
+      '<button class="btn" data-action="share-plan">' + ICON.share + ' Share the plan with ' + esc(h.partner || 'your partner') + '</button><div class="tiny">They get the race, goal, splits, who does what and your test times. No health data. Ask for their link back and Pace uses their times too.</div></section>';
   }
   const b64 = s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64 = s => decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/'))));
@@ -5065,13 +5330,15 @@ const PaceCharts = (function () {
     try { return HX.readShare(JSON.parse(unb64(m[1]))); } catch (e) { return null; }
   }
   function viewInvite() {
-    const v = UI.invite, d = HX.DIVS[v.division], alone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches), mine = hx();
+    const v = UI.invite, d = HX.DIVS[v.division], alone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches), mine = hx(), nb = Object.keys(v.bench || {}).length, same = mine.on && mine.date === v.date && mine.division === v.division;
     return header(v.partner ? v.partner + '\'s race plan' : 'A race plan for you', 'Shared from Pace', { noChip: true }) +
       '<section class="card"><div class="kv"><b>Race</b><span>' + esc(v.event || 'HYROX') + '</span></div><div class="kv"><b>Date</b><span>' + esc(fmtDate(v.date, 'long')) + '</span></div><div class="kv"><b>Division</b><span>' + esc(d.label) + '</span></div><div class="kv"><b>Goal</b><span>' + clock(v.goal) + '</span></div></section>' +
       (alone ? '' : '<section class="card note-card">' + ICON.info + '<span class="small">On iPhone, add Pace to your Home Screen first (Share, then Add to Home Screen) and open it there. If the plan isn\'t waiting, open the Race tab and paste this link.</span></section>') +
-      (mine.on && mine.date ? '<section class="card warn-card"><span class="small">This replaces your current race, ' + esc(mine.event || 'HYROX') + ' on ' + esc(fmtDate(mine.date)) + '. Your results and benchmarks stay.</span></section>' : '') +
-      '<button class="btn primary" data-action="invite-use">Use this race plan</button><button class="btn ghost" data-action="invite-no">No thanks</button>';
+      (mine.on && mine.date && !same ? '<section class="card warn-card"><span class="small">This replaces your current race, ' + esc(mine.event || 'HYROX') + ' on ' + esc(fmtDate(mine.date)) + '. Your results and benchmarks stay.</span></section>' : '') +
+      (same && nb ? '<button class="btn primary" data-action="invite-times">Add ' + esc(v.partner || 'their') + (v.partner ? '\'s' : '') + ' ' + nb + ' test time' + (nb > 1 ? 's' : '') + '</button>' : '') +
+      '<button class="btn' + (same && nb ? '' : ' primary') + '" data-action="invite-use">Use this race plan</button><button class="btn ghost" data-action="invite-no">No thanks</button>';
   }
+  function takeTimes(v) { const h = hx(), b = Object.assign({}, h.mate.bench); Object.keys(v.bench || {}).forEach(k => { b[k] = { sec: v.bench[k], date: today() }; }); setHx({ mate: { bench: b } }); }
   const clearHash = () => { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* fine */ } };
   Object.assign(ACTIONS, {
     'pair-open': el => { UI.race.pair = UI.race.pair === el.dataset.k ? null : el.dataset.k; render(); },
@@ -5083,9 +5350,12 @@ const PaceCharts = (function () {
     },
     'invite-use': () => {
       const v = UI.invite, was = hx();
+      takeTimes(v);
       setHx({ event: v.event, date: v.date, division: v.division, goal: v.goal, custom: v.custom, pair: v.pair || was.pair, partner: v.partner || was.partner });
       UI.invite = null; clearHash(); UI.view = 'race'; UI.race.setup = true; render(); goTop(); toast('Race plan loaded. Check your equipment, then start.');
     },
+    'invite-times': () => { const v = UI.invite; takeTimes(v); if (v.partner) setHx({ partner: v.partner }); UI.invite = null; clearHash(); UI.view = 'race'; UI.race.tab = 'overview'; render(); goTop(); toast('Added. Your estimate now uses both of you.'); },
+    'pair-suggest': () => { setHx({ pair: HX.suggestPair(hx()).pair }); render(); toast('Splits updated.'); },
     'invite-no': () => { UI.invite = null; clearHash(); render(); goTop(); },
     'paste-plan': () => { const el = document.querySelector('[data-paste]'), v = parseShare(el && el.value); if (!v) { toast('That isn\'t a Pace race link.', true); return; } UI.invite = v; render(); goTop(); },
   });
@@ -5093,6 +5363,137 @@ const PaceCharts = (function () {
     if (!el.dataset.pair) return false;
     const P = HX.pairPlan(hx()); P[el.dataset.pair][el.dataset.w] = Number(el.value); setHx({ pair: P }); render(); return true;
   }
+
+  /* ---------------- Morning updates: the watch stays current without opening Pace ----------------
+     The app saves the plan (no keys, logs or results) as a note in your own Intervals.icu
+     account. A scheduled job in the Pace repository reads it each morning with your
+     sleep, HRV and resting heart rate, and re-sends what changed. See tools/morning.js. */
+  var statePushed = '', stateTimer = null;
+  const tzName = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { return 'UTC'; } };
+  const saveQuiet = () => { try { localStorage.setItem(LS_KEY, JSON.stringify(S)); } catch (e) { /* full or private */ } };
+  function queueState() { if (isDemo() || !(S.auto || S.autoWas)) return; clearTimeout(stateTimer); stateTimer = setTimeout(pushState, 2500); }
+  async function pushState(force) {
+    if (isDemo() || !(S.auto || S.autoWas)) return false;
+    const text = JSON.stringify(S.auto ? C.snapshot(settings(), today(), tzName(), gymDates()) : { v: 1, off: true });
+    if (!force && text === statePushed) return true;
+    try {
+      await api('/athlete/' + athleteId() + '/events/bulk?upsert=true', { method: 'POST', body: [{ category: 'NOTE', start_date_local: '2020-01-01T00:00:00', name: 'Pace plan (for morning updates)', description: text, external_id: 'pace-state' }] });
+      statePushed = text; S.autoErr = ''; if (!S.auto) S.autoWas = false; saveQuiet();
+      return true;
+    } catch (e) { S.autoErr = e.message || 'could not reach Intervals.icu'; saveQuiet(); return false; }
+  }
+  const autoNotes = id => api('/athlete/' + id + '/events?oldest=2020-01-01&newest=2020-01-01').catch(() => null);
+  function noteSeen(notes) { const n = (Array.isArray(notes) ? notes : []).find(e => e.external_id === 'pace-state'); if (n && !statePushed) statePushed = n.description || ''; }
+  function jobFrom(notes) { const n = (Array.isArray(notes) ? notes : []).find(e => e.external_id === 'pace-job'); try { return n ? JSON.parse(n.description) : null; } catch (e) { return null; } }
+  function autoStatus() {
+    if (!S.auto) return 'Off';
+    if (S.autoErr) return 'Can\'t save your plan: ' + S.autoErr;
+    const j = D.job;
+    if (!j || !j.ranAt) return 'On · hasn\'t run yet';
+    const day = C.ymd(new Date(j.ranAt));
+    return C.daysBetween(day, today()) > 2 ? 'Hasn\'t run since ' + fmtDate(day) : 'Last ran ' + timeAgo(j.ranAt) + (j.changed ? ' · updated ' + j.changed + (j.changed === 1 ? ' workout' : ' workouts') : ' · nothing needed changing');
+  }
+  const autoStale = () => { const j = D.job; return S.auto && (!j || !j.ranAt || C.daysBetween(C.ymd(new Date(j.ranAt)), today()) > 2); };
+  function viewAuto(back) {
+    const li = t => '<li>' + t + '</li>';
+    return header('Morning updates', autoStatus(), back) +
+      '<section class="card"><label class="toggle"><span><b>Update my watch each morning</b><span class="muted small">Between 3 and 11 am, Pace checks your sleep, HRV and resting heart rate and re-sends today\'s workout if it should change. You don\'t have to open the app.</span></span><input type="checkbox" data-setting="auto"' + (S.auto ? ' checked' : '') + (isDemo() ? ' disabled' : '') + '></label>' +
+      (isDemo() ? '<div class="tiny">Connect Intervals.icu first.</div>' : '') + (S.auto && autoStale() && !S.autoErr ? '<div class="why">' + ICON.warn + '<span>' + (D.job && D.job.ranAt ? 'It hasn\'t run for a while. GitHub pauses scheduled jobs after 60 days without changes to the repository: open the repository\'s Actions tab and turn the workflow back on.' : 'It hasn\'t run yet. Add the key on GitHub (steps below); the first run comes the next morning.') + '</span></div>' : '') + '</section>' +
+      '<section class="card"><span class="eyebrow">TURN IT ON</span><ol class="how">' +
+      li('On GitHub, open your Pace repository, then <b>Settings</b>, <b>Secrets and variables</b>, <b>Actions</b>.') +
+      li('Add a <b>repository secret</b> named <b>INTERVALS_API_KEY</b>. Its value is your Intervals.icu API key, the same one you gave Pace.') +
+      li('Turn on the switch above. Pace saves your plan where the morning job can read it.') +
+      li('To try it right away: in the repository, open <b>Actions</b>, <b>Morning update</b>, <b>Run workflow</b>. Open Pace again afterwards and this page shows when it last ran.') + '</ol></section>' +
+      '<section class="card flat"><span class="eyebrow">GOOD TO KNOW</span>' +
+      ['GitHub stores your key encrypted. Anyone who can change the repository could still use it, so keep the repository yours alone.',
+        'Your plan is saved as a note in your own Intervals.icu account, dated January 1, 2020. It includes your schedule, race date and any sick or injury days you\'ve logged, so anyone you share that calendar with could read it. Nothing about your health is written to GitHub.',
+        'The watch still gets the change when Garmin Connect next syncs.',
+        'This runs for the owner of this copy of Pace. A friend using your link needs their own copy for it.'].map(x => '<div class="bullet info"><span>•</span><span>' + x + '</span></div>').join('') + '</section>';
+  }
+
+  /* ---------------- Check my setup: one tap against your real account ---------------- */
+  const WATCH_CHECKS = () => [
+    ['w1', 'After Garmin Connect syncs, today\'s workout is on the fenix'],
+    ['w2', 'In a HYROX workout, a step marked Lap waits for the lap button'],
+    ['w3', 'On an easy run, the watch alerts above ' + hrp().tops[1] + ' bpm'],
+    ['w4', 'In gym mode, the rest timer beeps and the screen stays on'],
+    ['w5', 'Pace opens with airplane mode on'],
+  ];
+  async function runChecks() {
+    const rows = [], add = (name, state, text, report) => rows.push({ name, state, text, report: report || text });
+    UI.check = { running: true, rows: [] }; render();
+    const t = today(), id = athleteId();
+    const tryApi = async path => { try { return { ok: true, data: await api(path) }; } catch (e) { return { ok: false, err: e.status ? 'error ' + e.status : 'no connection' }; } };
+    const shape = d => { const list = Array.isArray(d) ? d : d && (d.icu_intervals || d.intervals); return Array.isArray(list) ? list.length + ' items' + (list[0] && typeof list[0] === 'object' ? ' with ' + Object.keys(list[0]).slice(0, 14).join(', ') : '') : d && typeof d === 'object' ? 'fields ' + Object.keys(d).slice(0, 14).join(', ') : typeof d; };
+    if (isDemo()) add('Intervals.icu', 'skip', 'Not connected. Add your API key in Settings, then run this again.');
+    else {
+      const a = await tryApi('/athlete/' + id);
+      add('Intervals.icu', a.ok ? 'ok' : 'fail', a.ok ? 'Connected' + (a.data && a.data.name ? ' as ' + a.data.name : '') + '.' : 'Could not connect (' + a.err + '). Check your API key.', a.ok ? 'Connected.' : 'Could not connect (' + a.err + ').');
+      if (a.ok) {
+        const w = await tryApi('/athlete/' + id + '/wellness?oldest=' + C.addDays(t, -3) + '&newest=' + t);
+        const days = w.ok && Array.isArray(w.data) ? w.data.filter(x => x && x.id).sort((x, y) => (x.id < y.id ? -1 : 1)) : [], last = days[days.length - 1];
+        const fields = [['hrv', 'HRV'], ['restingHR', 'resting heart rate'], ['sleepSecs', 'sleep']], got = last ? fields.filter(f => last[f[0]] > 0).map(f => f[1]) : [], miss = fields.map(f => f[1]).filter(n => !got.includes(n));
+        add('Watch data', !w.ok || !got.length ? 'fail' : got.length === 3 && last.id === t ? 'ok' : 'warn',
+          !w.ok ? 'Could not read your sleep and heart rate data (' + w.err + ').' : !got.length ? 'No HRV, resting heart rate or sleep in the last 3 days. Check that Garmin is connected in Intervals.icu, and wear the fenix overnight.'
+            : (last.id === t ? 'This morning\'s ' : 'The latest is from ' + fmtDate(last.id) + ': ') + got.join(', ') + (last.id === t ? ' arrived' : '') + '.' + (miss.length ? ' Missing: ' + miss.join(', ') + '.' : ''),
+          !w.ok ? 'Wellness failed (' + w.err + ').' : 'Fields present: ' + (got.join(', ') || 'none') + (last ? (last.id === t ? ', today' : ', not today') : '') + '.');
+        await loadAll({ skipAuto: true });
+        add('Heart rate zones', zonesMatch() ? 'ok' : 'warn', zonesMatch() ? 'Intervals.icu has the same zones as Pace.' : 'Intervals.icu has different zones from Pace. Open Heart rate & power zones and copy them over.');
+        const ev = await tryApi('/athlete/' + id + '/events?oldest=' + t + '&newest=' + C.addDays(t, 6) + '&category=WORKOUT');
+        const want = C.weekEvents(plan(t, 7)), mine = ev.ok && Array.isArray(ev.data) ? ev.data.filter(e => /^pace-\d{4}/.test(e.external_id || '')) : [];
+        const onCal = x => mine.find(m => m.external_id === x.external_id), same = want.filter(x => C.sameEvent(onCal(x), x)).length, named = want.filter(x => onCal(x) && onCal(x).name === x.name && onCal(x).type === x.type).length;
+        const all = same === want.length && mine.length === want.length, reworded = !all && named === want.length && mine.length === want.length, odd = reworded ? want.find(x => !C.sameEvent(onCal(x), x)) : null;
+        const lines = t2 => String(t2 == null ? '' : t2).split('\n').filter(l => l.trim()).length;
+        add('Workouts on your calendar', !ev.ok ? 'fail' : all ? 'ok' : 'warn',
+          !ev.ok ? 'Could not read your calendar (' + ev.err + ').' : all ? (want.length ? 'All ' + want.length + ' workouts for the next 7 days are on your Intervals.icu calendar, exactly as planned.' : 'Nothing is planned for the next 7 days, and the calendar is clear.')
+            : reworded ? 'All ' + want.length + ' workouts are on your calendar, but Intervals.icu stores the steps differently from how Pace wrote them. Tap Send on the Today tab and check again. If it stays like this, send Claude this report.'
+              : same + ' of ' + want.length + ' planned workouts match your calendar. Tap Send on the Today tab.',
+          ev.ok ? same + ' of ' + want.length + ' match exactly, ' + named + ' by name; ' + mine.length + ' Pace workouts on the calendar' + (odd ? '; first difference: wrote ' + lines(odd.description) + ' lines, stored ' + (onCal(odd).description == null ? 'no description' : lines(onCal(odd).description) + ' lines') : '') + '.' : 'Events failed (' + ev.err + ').');
+        const run = (D.activities || []).filter(x => C.catOf(x.type) === 'run' && (x.moving_time || 0) >= 600).sort((x, y) => ((y.start_date_local || '') < (x.start_date_local || '') ? -1 : 1))[0];
+        if (!run) add('Laps and heart rate detail', 'skip', 'No recorded run yet. Run this check again after your next run.');
+        else {
+          const rid = encodeURIComponent(run.id), on = fmtDate((run.start_date_local || '').slice(0, 10));
+          let L = await tryApi('/activity/' + rid + '/intervals'), laps = L.ok ? HX.intervalsToLaps(L.data) : [], via = 'intervals';
+          if (!laps.length) { const L2 = await tryApi('/activity/' + rid + '?intervals=true'), l2 = L2.ok ? HX.intervalsToLaps(L2.data) : []; if (l2.length) { laps = l2; via = 'activity'; } else if (!L.ok) L = L2; }
+          add('Laps from your watch', laps.length ? 'ok' : 'fail', laps.length ? 'Read ' + laps.length + (laps.length === 1 ? ' lap' : ' laps') + ' from your run on ' + on + '. Importing a simulation will work.' : 'Could not read laps from your run on ' + on + '. Send Claude this report.', laps.length ? 'Read ' + laps.length + ' laps via ' + via + '.' : 'No laps. ' + (L.ok ? 'Answer had ' + shape(L.data) : L.err) + '.');
+          const st = await tryApi('/activity/' + rid + '/streams.json?types=time,heartrate'), n = st.ok ? (I.streams(st.data).heartrate || []).length : 0;
+          add('Heart rate detail', n > 60 ? 'ok' : 'fail', n > 60 ? 'Read second-by-second heart rate from that run. The threshold test will work.' : 'Could not read heart rate detail from that run. Send Claude this report.', n > 60 ? 'Read ' + n + ' samples.' : 'No stream. ' + (st.ok ? 'Answer had ' + shape(st.data) : st.err) + '.');
+        }
+        if (S.auto) { D.job = jobFrom(await autoNotes(id)); add('Morning updates', S.autoErr || autoStale() ? 'warn' : 'ok', autoStatus() + '.'); }
+      }
+    }
+    if (!S.auto) add('Morning updates', 'skip', 'Off. Optional: it keeps the watch current on days you don\'t open Pace.');
+    let sw = false, cached = false;
+    try { sw = !!(navigator.serviceWorker && await navigator.serviceWorker.getRegistration()); cached = !!(window.caches && (await caches.keys()).some(k => k.indexOf('pace-shell-') === 0)); } catch (e) { /* not available */ }
+    add('Works without signal', sw && cached ? 'ok' : 'warn', sw && cached ? 'Pace is saved on this phone and opens without signal.' : 'Not saved on this phone yet. Open Pace from your Home Screen once with signal.');
+    const age = backupAge();
+    add('Backup', isDemo() ? 'skip' : age == null || age > 30 ? 'warn' : 'ok', isDemo() ? 'Nothing to back up in demo mode.' : age == null ? 'Never backed up. Your results and gym log are only on this phone.' : age > 30 ? 'Last backup was ' + age + ' days ago.' : 'Backed up ' + (age === 0 ? 'today' : age + (age === 1 ? ' day ago' : ' days ago')) + '.');
+    UI.check = { running: false, rows, at: new Date().toISOString() };
+    S.lastCheck = { at: UI.check.at, bad: rows.filter(r => r.state === 'fail').length, warn: rows.filter(r => r.state === 'warn').length }; saveSettings(); render();
+  }
+  function checkReport() {
+    const k = UI.check, ticks = WATCH_CHECKS().map(([key, label]) => (S.checks[key] ? '[x] ' : '[ ] ') + label);
+    return ['Pace ' + VERSION + ' setup check, ' + today()].concat((k && k.rows || []).map(r => '[' + r.state + '] ' + r.name + ': ' + r.report), ['On the watch:'], ticks).join('\n');
+  }
+  const checkSummary = () => { const c = S.lastCheck; return !c ? 'Tests your real account in one tap' : (c.bad ? c.bad + (c.bad === 1 ? ' problem' : ' problems') : c.warn ? c.warn + ' to look at' : 'All good') + ' · ' + timeAgo(c.at); };
+  function viewCheck(back) {
+    const k = UI.check, icon = { ok: ICON.check, warn: ICON.warn, fail: ICON.warn, skip: ICON.info };
+    let h = header('Check my setup', 'Tests Pace against your real account and watch', back) +
+      '<button class="btn primary" data-action="check-run"' + (k && k.running ? ' disabled' : '') + '>' + (k && k.running ? spinLabel('Checking…') : k ? 'Run the check again' : 'Run the check') + '</button>';
+    if (k && !k.running) h += '<section class="card flat">' + k.rows.map(r => '<div class="chk ' + r.state + '">' + icon[r.state] + '<span class="grow"><b>' + esc(r.name) + '</b><span class="muted small">' + esc(r.text) + '</span></span></div>').join('') + '</section>';
+    h += '<span class="eyebrow">ONLY YOU CAN CHECK THESE</span><section class="card flat">' + WATCH_CHECKS().map(([key, label]) => '<label class="toggle"><span>' + esc(label) + '</span><input type="checkbox" data-check="' + key + '"' + (S.checks[key] ? ' checked' : '') + '></label>').join('') + '<div class="tiny">Tick each one after you\'ve seen it work.</div></section>';
+    if (k && !k.running) h += '<button class="btn" data-action="check-copy">' + ICON.share + ' Copy the report</button><div class="tiny center">It has no health numbers, names or keys. Paste it to Claude if something failed.</div>';
+    return h;
+  }
+  function checkField(el) { if (!el.dataset.check) return false; S.checks = Object.assign({}, S.checks, { [el.dataset.check]: el.checked }); saveSettings(); return true; }
+  Object.assign(ACTIONS, {
+    'check-run': () => runChecks(),
+    'check-copy': async () => {
+      const text = checkReport();
+      try { await navigator.clipboard.writeText(text); toast('Report copied.'); }
+      catch (e) { if (navigator.share) { try { await navigator.share({ text }); } catch (err) { /* canceled */ } } else toast('Couldn\'t copy on this browser.', true); }
+    },
+  });
 
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-action]');
@@ -5112,6 +5513,8 @@ const PaceCharts = (function () {
     if (el.dataset.restore) { const f = el.files && el.files[0]; el.value = ''; if (f) restoreBackup(f); return; }
     if (gymField(el)) return;
     if (pairField(el)) return;
+    if (kitField(el)) return;
+    if (checkField(el)) return;
     if (raceField(el)) return;
     if (el.dataset.setting) {
       const k = el.dataset.setting, was = S[k];
@@ -5120,6 +5523,7 @@ const PaceCharts = (function () {
       if ((k === 'age' || k === 'maxHr') && was !== S[k]) S.zonesSince = today();
       if (k === 'apiKey' && S.apiKey && !S.planStart) S.planStart = C.mondayOf(today());
       saveSettings();
+      if (k === 'auto') { S.autoWas = true; saveSettings(); pushState(true).then(ok => { if (ok && S.auto) toast('Morning updates are on. The first run comes tomorrow morning, once the key is on GitHub.'); render(); }); }
       if ((k === 'apiKey' || k === 'athleteId') && was !== S[k]) { D = EMPTY(); loadCache(); render(); loadAll({ skipAuto: true }); return; }
       render();
     } else if (el.dataset.schedule) { S.schedule[el.dataset.schedule] = el.value; saveSettings(); render(); }

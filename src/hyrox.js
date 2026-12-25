@@ -51,7 +51,7 @@
   const DEFAULT_HX = {
     on: false, date: '', event: '', division: 'doubles-men', partner: '', goal: 0, roxLaps: false,
     equip: { kb: true, wb: true, sandbag: false, ski: false, row: false, sled: false, bike: true, treadmill: false },
-    custom: null, pair: null, me: '', estLog: [], benchmarks: [], results: [],
+    custom: null, pair: null, me: '', estLog: [], mate: null, benchmarks: [], results: [],
   };
   function normalize(hx) {
     const o = Object.assign({}, DEFAULT_HX, hx || {});
@@ -61,6 +61,7 @@
     o.benchmarks = Array.isArray(o.benchmarks) ? o.benchmarks : [];
     o.results = Array.isArray(o.results) ? o.results : [];
     o.estLog = Array.isArray(o.estLog) ? o.estLog : [];
+    o.mate = o.mate && typeof o.mate === 'object' && o.mate.bench && typeof o.mate.bench === 'object' ? o.mate : { bench: {} };
     return o;
   }
 
@@ -342,10 +343,14 @@
     return hxSession(date, 'hxRecovery', 'Run', 'Recovery jog or walk', [C.hr('Very easy', 1200, [1, 1], 'easy')], ['Only if your legs feel okay. Rest is fine too.']);
   }
 
+  /* A day at a gym: every station is the real thing, whatever you have at home. */
+  const FULL_KIT = { kb: true, wb: true, sandbag: true, ski: true, row: true, sled: true };
+  const withKit = hx => Object.assign({}, hx, { equip: Object.assign({}, hx.equip, FULL_KIT) });
+  function kitFor(settings, date) { const hx = normalize(settings.hyrox); return settings.kit && settings.kit[date] ? withKit(hx) : hx; }
   function build(type, date, settings, opts) {
     const isHx = type.indexOf('hx') === 0, quality = type === 'qualityRun' || type === 'tmQuality';
     if (!isHx && !quality) return null;
-    const hx = normalize(settings.hyrox), wi = (opts && opts.state && opts.state.wi) || C.planWeek(settings, date);
+    const hx = kitFor(settings, date), wi = (opts && opts.state && opts.state.wi) || C.planWeek(settings, date);
     if (quality) {
       if (!hx.on || !hx.date) return null;
       const p = phaseOf(date, hx);
@@ -523,8 +528,10 @@
     { key: 'bbj', label: '80 m burpee broad jumps', hint: 'For time', station: 3 },
     { key: 'farm', label: '200 m farmers carry', hint: 'Race weight', station: 5 },
     { key: 'lunge', label: '100 m lunges', hint: '20 kg sandbag or dumbbell', station: 6 },
-    { key: 'ski', label: '1000 m SkiErg', hint: 'If you can get on one', station: 0 },
-    { key: 'row', label: '1000 m row', hint: 'If you can get on one', station: 4 },
+    { key: 'ski', label: '1000 m SkiErg', hint: 'At a gym', station: 0, gym: true },
+    { key: 'push', label: '50 m sled push', hint: 'Race weight, at a gym', station: 1, gym: true },
+    { key: 'pull', label: '50 m sled pull', hint: 'Race weight, at a gym', station: 2, gym: true },
+    { key: 'row', label: '1000 m row', hint: 'At a gym', station: 4, gym: true },
   ];
   function latestBench(hx) {
     const m = {};
@@ -563,19 +570,37 @@
     else if (ctx.est5k) use(ctx.est5k.sec / 5 * fiveK, 'runs', 'easy runs', 0.08);
     else if (b['5k']) use(b['5k'].sec / 5 * fiveK, '5k', '5 km', 0.08);
     else if (b['1k']) use(b['1k'].sec * oneK, '1k', '1 km', 0.08);
+    // Doubles run every kilometer together, so the slower runner sets the pace.
+    const mb = dbl ? mateBench(hx) : {}, mateKm = mb['5k'] ? mb['5k'] / 5 * fiveK : mb['1k'] ? mb['1k'] * oneK : null;
+    if (!runKm && mateKm) use(mateKm, 'mate', 'partner\'s 5 km', 0.08);
     if (!runKm) return null;
+    const myKm = src === 'mate' ? null : runKm;
+    const limiter = mateKm && myKm ? (mateKm > myKm + 2 ? 'mate' : myKm > mateKm + 2 ? 'me' : 'even') : null;
+    if (mateKm && mateKm > runKm) runKm = mateKm;
     const sh = shares(hx);
     let total = runKm * 8 / sh.run; // first guess from running alone
-    const st = modelPlan(total, hx).st.slice(), used = [], fromSims = [];
+    const st = modelPlan(total, hx).st.slice(), used = [], fromSims = [], mateUsed = [], pp = dbl ? pairPlan(hx) : null;
     STATIONS.forEach((x, i) => {
       const r = recent.find(q => age(q.date) <= 75 && !swapsOf(q, hx).includes(i)), t = BENCH.find(q => q.station === i), bm = t && b[t.key];
       if (r && (!bm || r.date >= bm.date)) { st[i] = Math.round(r.st[i] / simScale(r, hx)); fromSims.push(x.name); }
       else if (bm) { st[i] = Math.round(bm.sec * 1.1 * (dbl ? 0.62 : 1)); used.push(t.label); }
+      // With your partner's test: blend the two of you by who does how much.
+      if (dbl && t && mb[t.key]) { const share = pairSeq(i, pp[x.key]).pct / 100; st[i] = Math.round(share * st[i] + (1 - share) * mb[t.key] * 1.1 * 0.62); mateUsed.push(x.name); }
     });
     const runs = FADE.map(f => Math.round(runKm * f)), rox = total * sh.rox;
     total = sum(runs) + sum(st) + rox;
     if (used.length + fromSims.length >= 4) margin = Math.max(0.02, margin - 0.01);
-    return { total: Math.round(total), lo: Math.round(total * (1 - margin)), hi: Math.round(total * (1 + margin)), margin, runKm: Math.round(runKm), runSrc, src, stations: st, rox: Math.round(rox), used, fromSims };
+    return { total: Math.round(total), lo: Math.round(total * (1 - margin)), hi: Math.round(total * (1 + margin)), margin, runKm: Math.round(runKm), runSrc, src, stations: st, rox: Math.round(rox), used, fromSims, mateUsed,
+      pace: { me: myKm ? Math.round(myKm) : null, mate: mateKm ? Math.round(mateKm) : null, limiter } };
+  }
+
+  /* Your partner's latest test times as {key: seconds}. */
+  function mateBench(hx) { const o = {}, b = (hx.mate && hx.mate.bench) || {}; Object.keys(b).forEach(k => { const v = b[k] && Number(b[k].sec); if (v > 0) o[k] = v; }); return o; }
+  /* Stations still running on typical times: no test, no real split. */
+  function guessed(hx, today) {
+    hx = normalize(hx);
+    const b = latestBench(hx), real = hx.results.filter(r => !today || (C.daysBetween(r.date, today) >= 0 && C.daysBetween(r.date, today) <= 90));
+    return STATIONS.map((s, i) => i).filter(i => { const t = BENCH.find(q => q.station === i); return !(t && b[t.key]) && !real.some(r => !swapsOf(r, hx).includes(i)); });
   }
 
   /* ---------- Doubles: who does what ----------
@@ -597,10 +622,28 @@
     const mine = sum(seq.filter(x => x[0] === 'me').map(x => x[1]));
     return { seq, mine, theirs: total - mine, pct: Math.round(mine / total * 100), swaps: seq.length - 1 };
   }
+  /* Where both of you have a test for a station and one is 10%+ faster, that partner starts and takes the bigger share. */
+  function suggestPair(hx) {
+    hx = normalize(hx);
+    const mine = latestBench(hx), mb = mateBench(hx), cur = pairPlan(hx), out = {}, notes = [];
+    STATIONS.forEach((s, i) => {
+      const t = BENCH.find(q => q.station === i);
+      if (!t || !mine[t.key] || !mb[t.key]) return;
+      const r = mine[t.key].sec / mb[t.key], A = PAIR_AMOUNTS[s.key], j = A.indexOf(PAIR_DEFAULT[s.key]);
+      if (r > 1.1 || r < 1 / 1.1) {
+        const fast = r > 1 ? 'them' : 'me', slow = fast === 'me' ? 'them' : 'me';
+        out[s.key] = { first: fast, [fast]: A[j + 1] && A[j + 1] < s.amount ? A[j + 1] : A[j], [slow]: A[j - 1] || A[j] };
+        notes.push({ key: s.key, name: s.name, fast, pct: Math.round((1 - Math.min(r, 1 / r)) * 100) });
+      } else out[s.key] = { first: cur[s.key].first, me: PAIR_DEFAULT[s.key], them: PAIR_DEFAULT[s.key] };
+    });
+    const differs = Object.keys(out).some(k => ['first', 'me', 'them'].some(f => out[k][f] !== cur[k][f]));
+    return { pair: Object.assign({}, cur, out), notes, differs };
+  }
   /* A race plan small enough for a link. The reader checks every field, since a link can come from anyone. */
   function packShare(hx) {
     hx = normalize(hx);
-    return { v: 1, from: String(hx.me || '').slice(0, 30), event: String(hx.event || '').slice(0, 40), date: hx.date, division: hx.division, goal: hx.goal, custom: hx.custom || null, pair: isDoubles(hx) ? pairPlan(hx) : null };
+    return { v: 1, from: String(hx.me || '').slice(0, 30), event: String(hx.event || '').slice(0, 40), date: hx.date, division: hx.division, goal: hx.goal, custom: hx.custom || null, pair: isDoubles(hx) ? pairPlan(hx) : null,
+      bench: (b => { const o = {}; Object.keys(b).forEach(k => { o[k] = b[k].sec; }); return o; })(latestBench(hx)) };
   }
   function readShare(o) {
     if (!o || typeof o !== 'object' || o.v !== 1 || !/^20\d\d-\d\d-\d\d$/.test(o.date || '') || !DIVS[o.division]) return null;
@@ -614,7 +657,9 @@
       STATIONS.forEach(s => { const x = o.pair[s.key]; if (x && typeof x === 'object') pair[s.key] = { first: flip[x.first], me: Number(x.them), them: Number(x.me) }; });
       pair = pairPlan({ pair });
     }
-    return { partner: txt(o.from, 30), event: txt(o.event, 40), date: o.date, division: o.division, goal, custom: c, pair };
+    const bench = {};
+    if (o.bench && typeof o.bench === 'object') BENCH.forEach(t => { const v = Number(o.bench[t.key]); if (Number.isFinite(v) && v >= 20 && v <= 7200) bench[t.key] = Math.round(v); });
+    return { partner: txt(o.from, 30), event: txt(o.event, 40), date: o.date, division: o.division, goal, custom: c, pair, bench };
   }
 
   /* ---------- weeks for the overview timeline ---------- */
@@ -654,7 +699,7 @@
     normalize, div, isDoubles, share, modelPlan, plan, planTotal, fitToGoal, segments, phaseOf, weeksPlan,
     stationTask, buildStations, buildCompromised, buildSim, buildRace, build, raceDay, TEMPLATE_WEEK,
     parseClock, lapsToSplits, intervalsToLaps, resultTotal, compare, fullEquivalent, latestBench, estimate, simScale, swapsOf,
-    PAIR_AMOUNTS, pairPlan, pairSeq, packShare, readShare,
+    PAIR_AMOUNTS, pairPlan, pairSeq, packShare, readShare, suggestPair, mateBench, guessed, withKit, kitFor,
   };
   if (typeof module !== 'undefined') module.exports = PaceHyrox; else window.PaceHyrox = PaceHyrox;
 })();

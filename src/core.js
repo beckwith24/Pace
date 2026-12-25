@@ -746,7 +746,7 @@ function planDays(settings, from, n, ctx) {
       s.summary = summarize(s);
       s.notes = (s.notes || []).filter(n => n.indexOf('You edited') !== 0 && n.indexOf('You changed') !== 0);
       if (s.movedTo) s.notes = ['Moved to ' + niceDay(s.movedTo) + '.'];
-      else s.notes.unshift(s.sport ? 'You changed this workout, so readiness changes leave it alone.' : 'You made this a rest day.');
+      else s.notes.unshift(s.sport ? 'You changed this workout, so readiness changes leave it alone.' : s.busy ? 'Skipped for your busy week.' : 'You made this a rest day.');
       if (HOOKS.health) s = HOOKS.health(s, date, today, settings);
     } else {
       s = buildSession(sched[DAY_KEYS[dayIndex(date)]], date, settings, { state });
@@ -778,7 +778,7 @@ function planNotes(days) {
     else if (w.grew && !w.deload && !w.note) notes.push({ tone: 'good', text: 'Endurance time grows about 8% this week, under the 10% cap.' });
   }
   const eased = days.filter(d => d.health);
-  if (eased.length) notes.unshift({ tone: 'warn', text: eased.some(d => d.health === 'sick') ? 'Training is paused while you\'re sick. It comes back gradually once you mark yourself better.' : eased.some(d => d.health === 'ramp') ? 'Easing back in after being sick, so ' + eased.length + ' day' + (eased.length > 1 ? 's are' : ' is') + ' lighter.' : eased.length + ' lighter day' + (eased.length > 1 ? 's' : '') + ' so you can recover.' });
+  if (eased.length) notes.unshift({ tone: 'warn', text: eased.some(d => d.health === 'sick') ? 'Training is paused while you\'re sick. It comes back gradually once you mark yourself better.' : eased.some(d => d.health === 'hurt') ? eased.filter(d => d.health === 'hurt').length + (eased.filter(d => d.health === 'hurt').length > 1 ? ' days are' : ' day is') + ' changed to work around what hurts.' : eased.some(d => /^Back to (running|lifting)/.test((d.notes || [])[0] || '')) ? 'Coming back from an injury, so ' + eased.length + ' day' + (eased.length > 1 ? 's are' : ' is') + ' short and easy.' : eased.some(d => d.health === 'ramp') ? 'Easing back in after being sick, so ' + eased.length + ' day' + (eased.length > 1 ? 's are' : ' is') + ' lighter.' : eased.length + ' lighter day' + (eased.length > 1 ? 's' : '') + ' so you can recover.' });
   const missed = days.filter(d => d.status === 'missed');
   if (missed.length) notes.push({ tone: 'info', text: missed.length + ' missed session' + (missed.length > 1 ? 's' : '') + ' this week. Open one to move it to another day, or let it go.' });
   return notes;
@@ -845,6 +845,34 @@ function icuText(session) {
   return parts.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 function externalId(date) { return 'pace-' + date; }
+/* What the watch calendar should hold for these days, which old Pace workouts to
+   remove, and whether a workout already on the calendar is the same. Shared by the
+   app and the scheduled morning update. */
+function weekEvents(days) { return days.filter(d => d.type !== 'rest' && d.sport).map(toEvent); }
+function staleEvents(existing, events) {
+  const keep = new Set(events.map(e => e.external_id));
+  return (existing || []).filter(e => /^pace-\d{4}-\d\d-\d\d$/.test(e.external_id || '') && !keep.has(e.external_id));
+}
+function sameEvent(a, b) {
+  const norm = t => String(t || '').replace(/\r/g, '').split('\n').map(l => l.trim()).join('\n').trim();
+  return !!a && !!b && a.name === b.name && a.type === b.type && norm(a.description) === norm(b.description);
+}
+/* A short fingerprint of what a workout says, so the morning update can tell "I already sent exactly this". */
+function eventSig(e) {
+  const t = [e.name, e.type, e.start_date_local, String(e.description || '').replace(/\s+/g, ' ').trim()].join('|');
+  let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+/* Everything the planner needs, without keys, logs or results, so the morning update can rebuild the plan. */
+const SNAP_DROP = ['apiKey', 'gym', 'timer', 'nudges', 'lastBackup', 'backupSnooze', 'lastSent', 'letGo', 'checks', 'lastCheck', 'gymSound', 'auto', 'autoWas', 'autoErr'];
+function snapshot(S, today, tz, gymDates) {
+  const o = {}, from = addDays(today, -1);
+  Object.keys(S).forEach(k => { if (!SNAP_DROP.includes(k)) o[k] = S[k]; });
+  o.overrides = {}; Object.keys(S.overrides || {}).forEach(d => { if (d >= from) o.overrides[d] = S.overrides[d]; });
+  if (S.hyrox) { o.hyrox = Object.assign({}, S.hyrox); ['results', 'benchmarks', 'estLog', 'mate', 'pair', 'me', 'partner'].forEach(k => delete o.hyrox[k]); }
+  o.gymDates = (gymDates || []).filter(d => d >= addDays(today, -100));
+  return { v: 1, tz: tz || 'UTC', plan: o };
+}
 function toEvent(session) {
   const ev = {
     category: 'WORKOUT',
@@ -861,7 +889,7 @@ function toEvent(session) {
 const PaceCore = {
   Z_COLORS, Z_NAMES, Z_USES, PZ_NAMES, PZ_RANGES, SPORT_CATS, SESSION_TYPES, TYPE_GROUPS, DAY_KEYS, DAY_SHORT, DEFAULT_SCHEDULE, LIFTS, BUNDLED_EX,
   ymd, parseYmd, addDays, daysBetween, mondayOf, dayIndex, dateRange,
-  CFG, RACE_ZONE, estMaxHr, maxHrFor, hrProfile, zoneBounds, zoneTops, zoneRanges, pzLevel, fmtDur, fmtMin, fmtClock, fmtHours, icuDur, zoneLabel, zoneBpm, pwLabel, pwWatts, rpmLabel, targetLabel,
+  CFG, RACE_ZONE, weekEvents, staleEvents, sameEvent, eventSig, snapshot, estMaxHr, maxHrFor, hrProfile, zoneBounds, zoneTops, zoneRanges, pzLevel, fmtDur, fmtMin, fmtClock, fmtHours, icuDur, zoneLabel, zoneBpm, pwLabel, pwWatts, rpmLabel, targetLabel,
   exImage, catOf, kindOf, stepLevel, totalSec, flatSteps, eachStep, intensitySplit, zoneTime, usesPower, isHard, summarize, liftLabel, liftBlocks, safeLabel, clone,
   weekInfo, planWeek, targetFactor, volumeFactor, loadState, niceDay, buildSession, restSession, readiness, readinessSeries, rolling, mean, adapt, easyVersion, toIndoor, toOutdoor,
   activitiesByDate, isDone, planDays, planNotes, weeklyVolume, icuText, toEvent, externalId, hr, pw, HOOKS,
