@@ -1,0 +1,30 @@
+# Updates the watch calendar each morning, so today's workout is adjusted for sleep,
+# HRV and resting heart rate even if Pace isn't opened. Does nothing until the
+# repository has a secret named INTERVALS_API_KEY and Morning updates is on in Pace.
+name: Morning update
+
+on:
+  schedule:
+    # Hourly through the US morning (times are UTC). The script only acts between 3 and 11 am your time.
+    - cron: '7 9-17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: morning-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      # Node comes with the runner. The script has no dependencies to install.
+      - name: Update the next 7 days
+        run: node tools/morning.js
+        env:
+          INTERVALS_API_KEY: ${{ secrets.INTERVALS_API_KEY }}
+          PACE_FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
